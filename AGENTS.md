@@ -1,0 +1,27 @@
+# AGENTS.md — Pando Pal
+
+Rules for AI agents working in this repository.
+
+## Context
+- Product brief and requirements: `docs/brief.md` (read it first).
+- Sister projects (read-only references, never edit them from here):
+  - `/www/MCP/Pando/pando` — Pando (Go). Native desktop app built with MyGo
+    (`internal/nativeui/`, `cmd/desktop.go`). Owner agent: `claude@pando`.
+  - `/www/MCP/Pando/pando-assistant` — Pando Desktop Assistant (Rust + GPUI), voice-first
+    "organism" UI; voice stack research in `docs/research/voice-stack.md`.
+    Owner agent: `claude@pando-assistant`.
+  - `/www/MCP/Alchemai/alchemai-alkahest` — Alkahest (Rust), has speech models / TTS work
+    (`docs/development/decisions/0003-tts-engine.md`, `0008-phonon-tts-engine.md`,
+    `docs/development/plans/ALK-US-0139-0143-speech-models.md`). Owner agent: `claude@alchemai-alkahest`.
+- Changes in a sister project are requested from its owner agent (agentd mailbox), not made here.
+
+## Conventions
+- Everything in the repository is in English (code, comments, docs, commit messages).
+- Conventional commits. Do not push or create remotes without explicit approval from José.
+- Keep `README.md` (humans) and this file (agents) up to date when the project changes.
+
+## Layout
+- `docs/` — brief, proposal, ADRs.
+
+## Commands
+- TBD once the stack is decided.
