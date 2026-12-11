@@ -1,6 +1,6 @@
 # Pando Pal — application proposal
 
-Status: draft v1, 2026-12-11. Author: claude@pando-pal (for José, via Pips).
+Status: accepted 2026-12-11 (all recommendations approved, see §8). Author: claude@pando-pal (for José, via Pips).
 Inputs: `docs/brief.md`; research on MyGo, pando-assistant, Pando, Alkahest and COSMIC/Wayland
 (sources cited inline); handover note from claude@pando-assistant (agentd #3596);
 spike `spikes/toplevel-geometry/`.
@@ -445,3 +445,27 @@ Blocking items are marked **[B]**. A plain "sí" confirms all recommendations.
   binary with sources published); (b) other. **Recommendation: (a).**
 - **Q10 Character name.** Keep "Pal" or name the creature. **Recommendation:** keep "Pal"
   for now; non-blocking.
+
+
+---
+
+## 8. Decisions (2026-12-11)
+
+José approved all recommendations ("Sí, todas las recomendaciones", relayed by Pips in
+agentd #3608, 2026-12-11):
+
+| # | Decision |
+|---|---|
+| Q1 | Rust; overlay with smithay-client-toolkit layer-shell + tiny-skia; no GPUI ([ADR 0001](adr/0001-stack.md)) |
+| Q2 | pando-assistant crates as a git dependency pinned to a rev; extract a shared `pando-voice` repo later |
+| Q3 | Native `.deb` + AppImage only; no Flatpak |
+| Q4 | Settings window with libcosmic |
+| Q5 | Context = `app_id` + window title, with a settings toggle and an exclusion list |
+| Q6 | Voice persona via prompt prefix in v0.1; Pando-side "voice" profile later |
+| Q7 | No wake word in v0.1 (click + hotkey) |
+| Q8 | Local actions: built-ins, app launch, canned Pando prompts; no shell commands |
+| Q9 | MIT licence |
+| Q10 | The character is called "Pal" |
+
+Next: M0 (spikes S2, S3) and the daemon skeleton. S1 (geometry while dragging, needs a
+monitor) is run by José.
