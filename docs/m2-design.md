@@ -10,7 +10,9 @@ pando-assistant release **v0.1.0** (2026-10-24, `digiogithub/pando-desktop-assis
 `/usr/bin/pando-stt` and `/usr/bin/pando-tts` in `pando-assistant_0.1.0_amd64.deb` (SHA-256
 verified against `SHA256SUMS`). `voice-proto` has no changes between v0.1.0 and 282797c and
 `PROTOCOL_VERSION` is 2 in both, so those binaries speak our protocol. For development they
-are extracted (not installed) with `dpkg-deb -x`. Models already exist in
+are extracted (not installed) with `dpkg-deb -x`. On José's machine the `pando-assistant`
+0.1.0 package is already installed (`/usr/bin/pando-stt`, `/usr/bin/pando-tts`), so `pal`
+finds the workers on `PATH` without building them. Models already exist in
 `~/.local/share/pando-assistant/models` (whistle, silero-vad-v5, piper es_ES/es_MX).
 
 Worker lookup order in `pal`: config `voice.stt_worker` / `voice.tts_worker` paths →

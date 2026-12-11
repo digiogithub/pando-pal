@@ -37,6 +37,8 @@ pub const MAX_FALL_SPEED: f32 = 3000.0;
 pub const SURPRISE_SECS: f32 = 0.6;
 /// Natural frequency of the perch-follow spring (rad/s).
 pub const FOLLOW_OMEGA: f32 = 16.0;
+/// Duration of the "didn't get that" reaction (s).
+pub const REACT_SECS: f32 = 0.5;
 /// Tick period used by the daemon (s).
 pub const TICK_SECS: f32 = 1.0 / 60.0;
 
@@ -110,6 +112,8 @@ pub struct Director {
     user_visible: bool,
     tracker: TrackerStatus,
     sent: Sent,
+    /// Seconds left of the reaction started by [`Director::react`].
+    react_left: f32,
 }
 
 impl Director {
@@ -132,6 +136,7 @@ impl Director {
             user_visible: visible,
             tracker: TrackerStatus::Running,
             sent: Sent::default(),
+            react_left: 0.0,
         }
     }
 
@@ -216,9 +221,23 @@ impl Director {
     }
 
     /// The character state to draw.
+    ///
+    /// Merge rule: a forced state (`pal state`) wins; then motion states that move the body
+    /// (dragging, falling, surprised jump) win over the conversation; otherwise the
+    /// conversation activity (listening / thinking / speaking / offline / sleeping) overrides
+    /// the resting or perched pose, and `Idle` keeps it. A short reaction shows `Surprised`
+    /// over a resting or perched pose only.
     pub fn char_state(&self) -> CharState {
         if let Some(f) = self.forced {
             return f;
+        }
+        if self.react_left > 0.0
+            && matches!(
+                self.motion,
+                Motion::Unplaced | Motion::Resting | Motion::Perched { .. }
+            )
+        {
+            return CharState::Surprised;
         }
         match self.motion {
             Motion::Dragging => CharState::Dragging,
@@ -234,6 +253,9 @@ impl Director {
 
     /// True while the daemon must call [`tick`](Self::tick) (60 Hz).
     pub fn needs_tick(&self) -> bool {
+        if self.react_left > 0.0 {
+            return true;
+        }
         match self.motion {
             Motion::Falling | Motion::Dragging | Motion::Surprised { .. } => true,
             Motion::Perched { .. } => !(self.follow.0.is_settled() && self.follow.1.is_settled()),
@@ -330,25 +352,29 @@ impl Director {
         }
     }
 
-    /// Click on the body: M1 toggles listening (voice arrives in M2). Returns the new mode.
-    pub fn on_click(&mut self) -> Mode {
-        let m = self.toggle_listening();
-        tracing::info!(mode = m.as_str(), "character clicked");
-        m
+    /// Click on the body (the daemon routes it to the conversation controller).
+    pub fn on_click(&mut self) {
+        tracing::info!("character clicked");
     }
 
-    /// `pal talk`: toggle listening and make sure the character is visible.
-    pub fn talk(&mut self) -> Mode {
-        self.user_visible = true;
-        self.toggle_listening()
+    /// The conversation's activity (see the merge rule in [`Director::char_state`]).
+    pub fn set_activity(&mut self, mode: Mode) {
+        self.activity = mode;
     }
 
-    fn toggle_listening(&mut self) -> Mode {
-        self.activity = match self.activity {
-            Mode::Listening => Mode::Idle,
-            _ => Mode::Listening,
-        };
-        self.activity
+    /// Short "didn't get that" reaction: a surprised look for [`REACT_SECS`] (not while in
+    /// the air).
+    pub fn react(&mut self) {
+        self.react_left = REACT_SECS;
+    }
+
+    /// The window the user is working in: the perched window, else the most recently
+    /// activated one. `(app_id, title)`.
+    pub fn focus(&self) -> Option<(String, String)> {
+        if let Some(t) = self.perch.perched().and_then(|p| self.perch.window(p.id)) {
+            return Some((t.app_id.clone(), t.title.clone()));
+        }
+        self.perch.active_window().map(|w| (w.app_id, w.title))
     }
 
     /// User show/hide.
@@ -456,6 +482,9 @@ impl Director {
             return;
         }
         let dt = dt.min(0.1);
+        if self.react_left > 0.0 {
+            self.react_left = (self.react_left - dt).max(0.0);
+        }
         match self.motion {
             Motion::Dragging => {
                 let inst = (
@@ -892,9 +921,10 @@ mod tests {
     }
 
     #[test]
-    fn click_and_talk_toggle_listening_and_force_overrides() {
+    fn activity_reaction_and_force_overrides() {
         let mut d = placed();
-        assert_eq!(d.on_click(), Mode::Listening);
+        d.on_click();
+        d.set_activity(Mode::Listening);
         assert_eq!(d.char_state(), CharState::Listening);
         assert!(d.actions().iter().any(|a| matches!(
             a,
@@ -903,14 +933,34 @@ mod tests {
                 ..
             }
         )));
-        assert_eq!(d.on_click(), Mode::Idle);
-        d.set_visible(false);
-        assert_eq!(d.talk(), Mode::Listening);
-        assert!(d.visible());
+        d.set_activity(Mode::Idle);
+        assert_eq!(d.char_state(), CharState::Idle);
+        d.react();
+        assert!(d.needs_tick());
+        assert_eq!(d.char_state(), CharState::Surprised);
+        run(&mut d, 2.0);
+        assert!(!d.needs_tick());
+        assert_eq!(d.char_state(), CharState::Idle);
+        d.set_activity(Mode::Listening);
         d.force(Some(CharState::Thinking));
         assert_eq!(d.char_state(), CharState::Thinking);
         d.force(None);
         assert_eq!(d.char_state(), CharState::Listening);
+    }
+
+    #[test]
+    fn motion_wins_over_conversation_and_perched_shows_activity() {
+        let mut d = perched_on_window(Rect::new(400, 200, 400, 300));
+        d.set_activity(Mode::Speaking);
+        assert_eq!(d.char_state(), CharState::Speaking);
+        assert_eq!(d.focus(), Some(("app.1".to_owned(), "Window 1".to_owned())));
+        d.set_activity(Mode::Idle);
+        assert_eq!(d.char_state(), CharState::Perched);
+        d.set_activity(Mode::Thinking);
+        d.on_drag_start("DP-1".into(), 500.0, 210.0);
+        assert_eq!(d.char_state(), CharState::Dragging);
+        d.react();
+        assert_eq!(d.char_state(), CharState::Dragging);
     }
 
     #[test]

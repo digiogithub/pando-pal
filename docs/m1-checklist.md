@@ -70,4 +70,40 @@ Mark each with OK / FAIL + note.
   bottom edge / title bar. If cosmic-comp clamps or rejects them, report it (fallback: anchor
   the surface BOTTOM instead of TOP near the edges).
 - Dragging across monitors moves the character only on drop (see check 15).
-- No voice: click / `pal talk` only toggles the listening pose.
+- Voice arrived in M2: see the next section.
+
+## Voice (M2)
+
+Added 2026-12-11. Needs the voice workers and models (`pal doctor` lists `pando-stt`,
+`pando-tts` and the models dir) and a running Pando for checks 6–9. `pal status` shows
+`voice ready`, `pando online (vX)` and `memory ok (...)`. Speak Spanish.
+
+| # | Action | Expected |
+|---|---|---|
+| 1 | COSMIC Settings > Keyboard > Custom shortcuts: add e.g. Super+Space running `pal talk` (full path to the binary if it is not on `PATH`) | The shortcut behaves exactly like clicking the character (checks 2–3, 7). |
+| 2 | Click the character and say "qué hora es"; wait | Listening pose with rings pulsing with your voice. ~0.6 s after you stop talking it stops listening by itself, briefly thinks, then says the time ("Son las …") with the speaking squash. Pando is not involved (`PAL_LOG=info` shows no `asking pando`). |
+| 3 | Click, say something, click again before the pause | Listening stops on the second click; same flow as 2. |
+| 4 | Click and say nothing; click again | Short surprised look ("didn't hear"), back to idle; nothing is spoken. |
+| 5 | Local intents: "escóndete" (hides; `pal show` brings it back), "ponte de color menta", "duérmete" (sleeping pose until the next click), "abre Firefox" ("Abriendo Firefox" and Firefox starts), "recuerda que mi proyecto principal es Pando" ("Vale, lo recordaré"; `pal memory list` shows it), "olvida lo del proyecto", "silénciate" (no more speech; tray tooltip says muted) then "vuelve a hablar" | Each runs locally with a short spoken confirmation where it applies. |
+| 6 | Ask Pando: "¿qué es una tortuga laúd? en una frase" | Thinking pose (orbiting dots) until the first sentence, then it speaks sentence by sentence while the rest streams. `pal status` → `latency` shows final→first sentence and first sentence→audio. |
+| 7 | Barge-in: ask something long ("cuéntame la historia de Roma") and click (or the shortcut) while it is thinking, then again while it is speaking | Speech stops at once, Pando's run is cancelled, and it listens again for a new question. |
+| 8 | Perch on a window (e.g. a terminal titled with the project), ask "¿en qué app estoy?" | Pando's answer refers to that app (context = perched window, else the focused one). With `[context] send_title = false` the title is not sent; an app id in `exclude_apps` sends no context at all. |
+| 9 | Ask something that needs a tool approval in Pando | "Pando necesita tu aprobación; ábrelo para responder"; the tray tooltip says the same. |
+| 10 | Offline Pando: stop Pando (or set `pando_endpoint = "https://localhost:1"` and restart `pal`) | Character turns grey/droopy (`offline`). A question → "Pando no está disponible ahora mismo." Local intents ("qué hora es") still work. Starting Pando again → back to normal within ~30 s. |
+| 11 | "olvida esta conversación" | "Vale, empezamos una conversación nueva."; the next question starts a new Pando session. |
+| 12 | Drag the character while it speaks | Dragging/falling poses win while moving; the speaking pose returns once it lands or perches. |
+| 13 | Without workers (`PANDO_PAL_STT_WORKER=/nonexistent` and no `pando-stt` on `PATH`) | Daemon runs; `pal status` → `voice off: …`; a click gives the short surprised reaction; `pal ask --silent "qué hora es"` still answers. |
+| 14 | Quit (tray, Ctrl-C or `kill`) while speaking | Speech stops, no `pando-stt`/`pando-tts` processes are left (`pgrep -a pando-`). |
+
+Character merge rule (implemented in `Director::char_state`): `pal state` (forced) wins;
+then motion poses that move the body (dragging, falling, surprised jump); otherwise the
+conversation activity (listening / thinking / speaking / offline / sleeping) replaces the
+resting or perched pose.
+
+### Known limits (M2)
+
+- `Unsure` matches from the fast memory go to Pando (System One refinement is pending).
+- After a Pando approval/question notice the turn ends; the user answers in Pando, and the
+  rest of that reply is not spoken. A new question cancels a run still waiting there.
+- No voice barge-in (click/shortcut only); no wake word (Q7).
+- Pando's first sentence takes ~6 s on the local instance (asked to claude@pando, agentd #3622).

@@ -2,24 +2,33 @@
 //! reuses (spike S3), so a successful run proves they compile, link and work from outside
 //! their workspace. Never fails on a missing Pando or missing models: it only reports.
 
-use std::path::PathBuf;
-
 use anyhow::{Context, Result};
 use pal_config::Config;
 
 use crate::ipc::{self, Command};
 
-/// Pal's own models directory (`~/.local/share/pando-pal/models`).
-fn pal_models_dir() -> PathBuf {
-    directories::ProjectDirs::from("", "", "pando-pal")
-        .map_or_else(|| PathBuf::from("models"), |d| d.data_dir().join("models"))
-}
-
 pub fn run() -> Result<()> {
     let (config, config_path) = Config::load_default().context("loading config")?;
     println!("config        {}", config_path.display());
     println!("colour        {}", config.colour.as_str());
-    println!("voice         {}", config.voice);
+    println!("voice         {}", config.voice.voice);
+    for (name, path, env) in [
+        (
+            "pando-stt",
+            config.voice.stt_worker.as_deref(),
+            crate::services::STT_ENV,
+        ),
+        (
+            "pando-tts",
+            config.voice.tts_worker.as_deref(),
+            crate::services::TTS_ENV,
+        ),
+    ] {
+        match crate::services::worker_path(path, name, env) {
+            Ok(p) => println!("{name:<13} {}", p.display()),
+            Err(e) => println!("{name:<13} missing: {e}"),
+        }
+    }
     println!("hotkey        {}", config.hotkey_help);
 
     // Daemon.
@@ -66,7 +75,11 @@ pub fn run() -> Result<()> {
 
     // models: embedded manifest and install state in Pal's models dir.
     let manifest = models::Manifest::embedded().context("parsing embedded models manifest")?;
-    let store = models::ModelStore::at(pal_models_dir(), manifest);
+    // Same lookup as the daemon: config → ours → pando-assistant's (read-only fallback).
+    let store = models::ModelStore::at(
+        crate::services::models_dir(config.voice.models_dir.as_deref()),
+        manifest,
+    );
     println!("models dir    {}", store.root().display());
     for (entry, state) in store.list() {
         let state = match state {

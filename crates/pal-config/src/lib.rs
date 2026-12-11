@@ -108,6 +108,81 @@ impl Default for ContextConfig {
     }
 }
 
+/// Default TTS voice (a model directory name).
+pub const DEFAULT_VOICE: &str = "piper-es_ES-davefx-medium";
+
+/// Voice settings (`[voice]`). Worker and model paths default to the lookup described in
+/// `docs/m2-design.md` ("Worker binaries"); `None` means "look it up".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceSettings {
+    /// `pando-stt` binary. `None` = `$PANDO_PAL_STT_WORKER`, next to `pal`, then `PATH`.
+    pub stt_worker: Option<PathBuf>,
+    /// `pando-tts` binary. `None` = `$PANDO_PAL_TTS_WORKER`, next to `pal`, then `PATH`.
+    pub tts_worker: Option<PathBuf>,
+    /// Models directory. `None` = `~/.local/share/pando-pal/models`, falling back (read-only)
+    /// to `~/.local/share/pando-assistant/models` when ours does not exist.
+    pub models_dir: Option<PathBuf>,
+    /// TTS voice id (a model directory name, e.g. a Piper voice).
+    pub voice: String,
+    /// Language code for STT, TTS normalisation and memory (`es`, `en`).
+    pub language: String,
+    /// Silence after speech that ends listening (milliseconds).
+    pub end_of_speech_ms: u64,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        Self {
+            stt_worker: None,
+            tts_worker: None,
+            models_dir: None,
+            voice: DEFAULT_VOICE.to_owned(),
+            language: "es".to_owned(),
+            end_of_speech_ms: 600,
+        }
+    }
+}
+
+/// Accepts the M1 form `voice = "<id>"` as well as the `[voice]` table.
+fn voice_compat<'de, D>(d: D) -> Result<VoiceSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Form {
+        Id(String),
+        Table(VoiceSettings),
+    }
+    Ok(match Form::deserialize(d)? {
+        Form::Id(voice) => VoiceSettings {
+            voice,
+            ..VoiceSettings::default()
+        },
+        Form::Table(t) => t,
+    })
+}
+
+/// Fast memory settings (`[memory]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemorySettings {
+    /// Use the fast memory (local intents, facts). Off = everything goes to Pando.
+    pub enabled: bool,
+    /// Keep the rolling utterance log used for learning.
+    pub log_utterances: bool,
+}
+
+impl Default for MemorySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            log_utterances: true,
+        }
+    }
+}
+
 /// Default hotkey help text: Pal does not grab keys itself, COSMIC runs `pal talk`.
 pub const DEFAULT_HOTKEY_HELP: &str =
     "COSMIC Settings > Keyboard > Custom shortcuts: add a shortcut that runs `pal talk`";
@@ -118,14 +193,17 @@ pub const DEFAULT_HOTKEY_HELP: &str =
 pub struct Config {
     /// Character colour.
     pub colour: Colour,
-    /// TTS voice id (a `models` manifest id of kind `tts`).
-    pub voice: String,
+    /// Voice settings. The M1 form `voice = "<id>"` is still accepted.
+    #[serde(deserialize_with = "voice_compat")]
+    pub voice: VoiceSettings,
     /// Pando base URL; `None` means discovery (instance registry + fallback port).
     pub pando_endpoint: Option<String>,
     /// Pando model id for Pal's session; `None` lets Pando pick its default.
     pub model: Option<String>,
     /// Application context sent to Pando.
     pub context: ContextConfig,
+    /// Fast memory.
+    pub memory: MemorySettings,
     /// How to bind the talk hotkey (shown in settings and `pal status`).
     pub hotkey_help: String,
 }
@@ -134,10 +212,11 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             colour: Colour::default(),
-            voice: "piper-es_ES-davefx-medium".to_owned(),
+            voice: VoiceSettings::default(),
             pando_endpoint: None,
             model: None,
             context: ContextConfig::default(),
+            memory: MemorySettings::default(),
             hotkey_help: DEFAULT_HOTKEY_HELP.to_owned(),
         }
     }
@@ -232,7 +311,13 @@ mod tests {
         assert!(c.context.exclude_apps.is_empty());
         assert_eq!(c.pando_endpoint, None);
         assert_eq!(c.model, None);
-        assert!(!c.voice.is_empty());
+        assert_eq!(c.voice.voice, DEFAULT_VOICE);
+        assert_eq!(c.voice.language, "es");
+        assert_eq!(c.voice.end_of_speech_ms, 600);
+        assert_eq!(c.voice.stt_worker, None);
+        assert_eq!(c.voice.models_dir, None);
+        assert!(c.memory.enabled);
+        assert!(c.memory.log_utterances);
         assert_eq!(c.hotkey_help, DEFAULT_HOTKEY_HELP);
     }
 
@@ -256,6 +341,26 @@ mod tests {
     }
 
     #[test]
+    fn voice_table_and_legacy_string() -> Result<(), ConfigError> {
+        let c = Config::parse(
+            "[voice]\nstt_worker = \"/opt/pando-stt\"\nend_of_speech_ms = 800\n\
+             [memory]\nlog_utterances = false\n",
+            Path::new("x"),
+        )?;
+        assert_eq!(c.voice.stt_worker, Some(PathBuf::from("/opt/pando-stt")));
+        assert_eq!(c.voice.end_of_speech_ms, 800);
+        assert_eq!(c.voice.voice, DEFAULT_VOICE);
+        assert!(c.memory.enabled);
+        assert!(!c.memory.log_utterances);
+        // M1 files wrote `voice = "<id>"` at the top level.
+        let c = Config::parse("voice = \"piper-es_MX-claude-high\"\n", Path::new("x"))?;
+        assert_eq!(c.voice.voice, "piper-es_MX-claude-high");
+        assert_eq!(c.voice.language, "es");
+        assert!(Config::parse("[voice]\nvoz = \"x\"\n", Path::new("x")).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn rejects_unknown_colour_and_fields() {
         assert!(Config::parse("colour = \"pink\"", Path::new("x")).is_err());
         assert!(Config::parse("colur = \"lila\"", Path::new("x")).is_err());
@@ -267,6 +372,15 @@ mod tests {
             colour: Colour::Grafito,
             pando_endpoint: Some("http://localhost:8765".to_owned()),
             model: Some("claude-haiku".to_owned()),
+            voice: VoiceSettings {
+                tts_worker: Some(PathBuf::from("/usr/bin/pando-tts")),
+                models_dir: Some(PathBuf::from("/m")),
+                ..VoiceSettings::default()
+            },
+            memory: MemorySettings {
+                enabled: false,
+                log_utterances: false,
+            },
             ..Config::default()
         };
         let text = c.to_toml()?;

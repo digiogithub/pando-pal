@@ -9,7 +9,7 @@ forwards the request to a running Pando instance using Pando's own LLM configura
 > **Status:** 2026-12-11 — proposal accepted (`docs/proposal.md`, `docs/adr/0001-stack.md`).
 > Stack: Rust (layer-shell overlay with smithay-client-toolkit + tiny-skia, voice workers
 > and Pando client reused from pando-assistant). Milestone M0 (spikes + daemon skeleton)
-> in progress.
+> done; M1 (character on screen) and M2/M3 (voice loop, Pando, fast memory) implemented.
 
 ## Goals
 
@@ -21,8 +21,16 @@ forwards the request to a running Pando instance using Pando's own LLM configura
 
 ## Install / usage
 
-Pre-release (M1): the character lives on screen (overlay, perching on COSMIC windows,
-drag & drop, tray); no voice yet. Manual test plan: `docs/m1-checklist.md`.
+Pre-release (M2): the character lives on screen (overlay, perching on COSMIC windows,
+drag & drop, tray) and talks: click it (or `pal talk`) to speak, click again or pause to
+stop; local commands ("qué hora es", "recuerda que …", "abre Firefox", "escóndete") are
+answered without Pando, everything else is asked to Pando and spoken sentence by sentence.
+Manual test plan: `docs/m1-checklist.md` (M1 + "Voice (M2)").
+
+Voice needs the `pando-stt` / `pando-tts` worker binaries from pando-assistant (found via
+`[voice]` in the config, `$PANDO_PAL_STT_WORKER` / `$PANDO_PAL_TTS_WORKER`, next to `pal`,
+or `PATH`) and the models in `~/.local/share/pando-pal/models` (if missing,
+`~/.local/share/pando-assistant/models` is used read-only). `pal doctor` shows what it found.
 
 ```sh
 # Debian/Ubuntu/Pop!_OS build dependencies
@@ -32,17 +40,24 @@ target/release/pal daemon &    # one per session; socket at $XDG_RUNTIME_DIR/pan
 target/release/pal status      # also: talk, toggle, show, hide, doctor
 target/release/pal colour menta   # alamo, coral, menta, cielo, lila, grafito (saved)
 target/release/pal state thinking # debug: force a character state; `pal state auto` undoes it
+target/release/pal ask "qué hora es"     # a full turn from text (no STT); --silent: no TTS
+target/release/pal say "Hola, soy Pal"   # debug: speak through TTS
+target/release/pal memory list           # also: memory forget <words|#id>, memory export
 PAL_LOG=debug target/release/pal daemon   # verbose logs
 ```
 
 Drag the character with the mouse and drop it on a window's title bar to perch there; it
 follows the window and hides when the window is minimised, on another workspace, covered or
 behind a fullscreen app. Drop it anywhere else and it falls to the bottom of the screen.
-Clicking it toggles the listening pose (voice comes in M2). The tray icon (COSMIC status
-area applet) has Show/Hide, Talk, Colour and Quit. Window tracking needs COSMIC; elsewhere
+Clicking it starts listening; clicking while it thinks or speaks interrupts it and listens
+again. The tray icon (COSMIC status area applet) has Show/Hide, Talk, Colour and Quit; its
+tooltip says when Pando waits for your approval. Window tracking needs COSMIC; elsewhere
 Pal stays on the screen edge.
 
 Configuration lives in `~/.config/pando-pal/config.toml` (created with defaults on first
-run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), voice, Pando endpoint
-override, model, and the app context sent to Pando. Bind the talk hotkey in COSMIC Settings >
-Keyboard > Custom shortcuts to `pal talk`.
+run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), Pando endpoint
+override (`pando_endpoint`) and `model`, `[voice]` (`stt_worker`, `tts_worker`,
+`models_dir`, `voice`, `language`, `end_of_speech_ms`), `[memory]` (`enabled`,
+`log_utterances`) and `[context]` (`send_title`, `exclude_apps`: what is sent to Pando about
+the focused window). Fast memory lives in `~/.local/share/pando-pal/memory.db`. Bind the
+talk hotkey in COSMIC Settings > Keyboard > Custom shortcuts to `pal talk`.

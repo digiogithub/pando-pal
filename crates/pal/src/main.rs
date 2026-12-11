@@ -1,16 +1,19 @@
 //! `pal`: Pando Pal daemon and its command-line client.
 
 mod client;
+mod conversation;
 mod daemon;
 mod director;
 mod doctor;
 mod ipc;
 mod scene;
+mod services;
 mod tray;
 
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use ipc::{Response, TurnReport};
 use tracing_subscriber::EnvFilter;
 
 use crate::ipc::Command;
@@ -61,6 +64,41 @@ enum Cmd {
         /// Colour name.
         name: String,
     },
+    /// Debug: speak a text through TTS (waits until playback ends).
+    Say {
+        /// Text to speak.
+        text: String,
+    },
+    /// Run a full conversation turn from text, skipping speech recognition: local intent
+    /// or Pando, spoken answer. Prints the answer and the timings.
+    Ask {
+        /// What to ask.
+        text: String,
+        /// Do not speak the answer (only print it).
+        #[arg(long)]
+        silent: bool,
+        /// Print the raw JSON report.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fast memory: list facts and shortcuts, forget one, or export everything as JSON.
+    Memory {
+        #[command(subcommand)]
+        op: MemoryOp,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum MemoryOp {
+    /// List facts and shortcuts.
+    List,
+    /// Forget a fact: words it contains ("proyecto") or `#<id>` from `list`.
+    Forget {
+        /// Words or `#<id>`.
+        key: String,
+    },
+    /// Print facts and shortcuts as JSON.
+    Export,
 }
 
 fn init_logging() {
@@ -95,6 +133,14 @@ fn client(cmd: Command, json: bool) -> ExitCode {
                     println!("  overlay    {}", s.overlay);
                     println!("  tracker    {}", s.tracker);
                     println!("  tray       {}", s.tray);
+                    println!("  voice      {}", s.voice);
+                    println!("  pando      {}", s.pando);
+                    println!("  memory     {}", s.memory);
+                    println!("  talk       {}", s.conversation);
+                    if !s.last_transcript.is_empty() {
+                        println!("  heard      {:?}", s.last_transcript);
+                    }
+                    println!("  latency    {}", s.last_latency.summary());
                     if s.outputs.is_empty() {
                         println!("  outputs    none");
                     }
@@ -115,6 +161,50 @@ fn client(cmd: Command, json: bool) -> ExitCode {
             ExitCode::from(e.exit_code())
         }
     }
+}
+
+/// `ask` / `say` / `memory`: print what the daemon answered.
+fn client_output(cmd: Command, json: bool) -> ExitCode {
+    match client::send(cmd) {
+        Ok(Response { turn: Some(t), .. }) => {
+            print_turn(&t, json);
+            if t.error.is_some() && t.answer.is_empty() {
+                ExitCode::from(1)
+            } else {
+                ExitCode::SUCCESS
+            }
+        }
+        Ok(Response {
+            text: Some(text), ..
+        }) => {
+            println!("{text}");
+            ExitCode::SUCCESS
+        }
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("pal: {e}");
+            ExitCode::from(e.exit_code())
+        }
+    }
+}
+
+fn print_turn(t: &TurnReport, json: bool) {
+    if json {
+        match serde_json::to_string_pretty(t) {
+            Ok(s) => println!("{s}"),
+            Err(e) => eprintln!("pal: {e}"),
+        }
+        return;
+    }
+    println!("{}", t.answer);
+    eprintln!("route    {}", t.route);
+    if t.interrupted {
+        eprintln!("         (interrupted)");
+    }
+    if let Some(e) = &t.error {
+        eprintln!("error    {e}");
+    }
+    eprintln!("latency  {}", t.latency.summary());
 }
 
 fn not_implemented(what: &str) -> ExitCode {
@@ -149,6 +239,22 @@ fn main() -> ExitCode {
         Cmd::Status { json } => client(Command::Status, json),
         Cmd::State { name } => client(Command::State { name }, false),
         Cmd::Colour { name } => client(Command::Colour { name }, false),
+        Cmd::Say { text } => client_output(Command::Say { text }, false),
+        Cmd::Ask { text, silent, json } => client_output(Command::Ask { text, silent }, json),
+        Cmd::Memory { op } => {
+            let (op, key) = match op {
+                MemoryOp::List => ("list", None),
+                MemoryOp::Forget { key } => ("forget", Some(key)),
+                MemoryOp::Export => ("export", None),
+            };
+            client_output(
+                Command::Memory {
+                    op: op.to_owned(),
+                    key,
+                },
+                false,
+            )
+        }
         Cmd::Settings => not_implemented("settings"),
         Cmd::Models => not_implemented("models"),
     }

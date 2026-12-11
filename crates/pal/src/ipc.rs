@@ -43,6 +43,23 @@ pub enum Command {
     Colour {
         name: String,
     },
+    /// Debug: speak `text` through TTS. Answered when playback ends.
+    Say {
+        text: String,
+    },
+    /// Run a full turn from text (skipping STT). Answered when the turn ends, with a
+    /// [`TurnReport`]. `silent`: no TTS (the answer is only returned).
+    Ask {
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        silent: bool,
+    },
+    /// Fast memory: `op` = `list`, `forget` (needs `key`) or `export`.
+    Memory {
+        op: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+    },
 }
 
 impl Command {
@@ -56,6 +73,9 @@ impl Command {
             Command::Status => "status",
             Command::State { .. } => "state",
             Command::Colour { .. } => "colour",
+            Command::Say { .. } => "say",
+            Command::Ask { .. } => "ask",
+            Command::Memory { .. } => "memory",
         }
     }
 }
@@ -103,6 +123,61 @@ impl Mode {
     }
 }
 
+/// Latencies of one turn (milliseconds; `None` = that stage did not happen).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Latency {
+    /// End of speech (second click or VAD silence) → final transcript.
+    #[serde(default)]
+    pub eos_to_final_ms: Option<u64>,
+    /// Final transcript (or `pal ask` text) → first sentence from Pando.
+    #[serde(default)]
+    pub final_to_first_sentence_ms: Option<u64>,
+    /// First sentence handed to TTS → its first audio queued for playback.
+    #[serde(default)]
+    pub first_sentence_to_audio_ms: Option<u64>,
+    /// Whole turn, from the final transcript (or `pal ask`) to the end of playback.
+    #[serde(default)]
+    pub total_ms: Option<u64>,
+}
+
+impl Latency {
+    /// `eos→final 12 ms, final→sentence 6200 ms, sentence→audio 70 ms` (stages that ran).
+    pub fn summary(&self) -> String {
+        let parts: Vec<String> = [
+            ("eos→final", self.eos_to_final_ms),
+            ("final→first sentence", self.final_to_first_sentence_ms),
+            ("first sentence→audio", self.first_sentence_to_audio_ms),
+            ("total", self.total_ms),
+        ]
+        .iter()
+        .filter_map(|(n, v)| v.map(|v| format!("{n} {v} ms")))
+        .collect();
+        if parts.is_empty() {
+            "none".to_owned()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
+/// How a turn went (answer of `pal ask` / `pal say`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TurnReport {
+    /// What was asked (transcript or `pal ask` text).
+    pub text: String,
+    /// `local:<intent>`, `pando`, `say`, `empty`, `offline`.
+    pub route: String,
+    /// What Pal answered (Pando's text, or the local confirmation).
+    pub answer: String,
+    /// The turn was cut short (barge-in, another `ask`).
+    #[serde(default)]
+    pub interrupted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub latency: Latency,
+}
+
 /// One connected output, as reported by the overlay (logical pixels).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OutputSummary {
@@ -147,6 +222,24 @@ pub struct State {
     /// Outputs known to the overlay.
     #[serde(default)]
     pub outputs: Vec<OutputSummary>,
+    /// Voice workers: `ready`, `starting`, `down: <reason>`, `fatal: <reason>`, `off: <reason>`.
+    #[serde(default)]
+    pub voice: String,
+    /// Pando connection: `online (vX)`, `connecting`, `offline: <reason>`, ...
+    #[serde(default)]
+    pub pando: String,
+    /// Fast memory: `ok (N facts, M shortcuts)`, `off`, `error: <reason>`.
+    #[serde(default)]
+    pub memory: String,
+    /// Conversation phase: `idle`, `listening`, `transcribing`, `thinking`, `speaking`.
+    #[serde(default)]
+    pub conversation: String,
+    /// Last final transcript (trimmed to 120 characters).
+    #[serde(default)]
+    pub last_transcript: String,
+    /// Latencies of the last finished turn.
+    #[serde(default)]
+    pub last_latency: Latency,
 }
 
 /// One response line.
@@ -158,6 +251,12 @@ pub struct Response {
     pub state: Option<State>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Result of `ask` / `say`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnReport>,
+    /// Text output of `memory`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 impl Response {
@@ -167,6 +266,32 @@ impl Response {
             ok: true,
             state: Some(state),
             error: None,
+            turn: None,
+            text: None,
+        }
+    }
+
+    /// Successful `ask` / `say`.
+    pub fn turn(report: TurnReport) -> Self {
+        Self {
+            v: PROTOCOL_VERSION,
+            ok: true,
+            state: None,
+            error: None,
+            turn: Some(report),
+            text: None,
+        }
+    }
+
+    /// Successful command with text output.
+    pub fn text(text: String) -> Self {
+        Self {
+            v: PROTOCOL_VERSION,
+            ok: true,
+            state: None,
+            error: None,
+            turn: None,
+            text: Some(text),
         }
     }
 
@@ -176,6 +301,8 @@ impl Response {
             ok: false,
             state: None,
             error: Some(msg.into()),
+            turn: None,
+            text: None,
         }
     }
 }
@@ -284,6 +411,15 @@ mod tests {
                 height: 1440,
                 scale: 1.25,
             }],
+            voice: "ready".to_owned(),
+            pando: "online (v1.6.0)".to_owned(),
+            memory: "ok (2 facts, 0 shortcuts)".to_owned(),
+            conversation: "listening".to_owned(),
+            last_transcript: "qué hora es".to_owned(),
+            last_latency: Latency {
+                eos_to_final_ms: Some(12),
+                ..Latency::default()
+            },
         }
     }
 
@@ -308,6 +444,25 @@ mod tests {
             Command::Colour {
                 name: "menta".to_owned(),
             },
+            Command::Say {
+                text: "Hola".to_owned(),
+            },
+            Command::Ask {
+                text: "qué hora es".to_owned(),
+                silent: true,
+            },
+            Command::Ask {
+                text: "hola".to_owned(),
+                silent: false,
+            },
+            Command::Memory {
+                op: "list".to_owned(),
+                key: None,
+            },
+            Command::Memory {
+                op: "forget".to_owned(),
+                key: Some("proyecto".to_owned()),
+            },
         ] {
             let line = encode(&Request::new(cmd.clone()))?;
             assert!(line.ends_with('\n'));
@@ -327,6 +482,16 @@ mod tests {
             name: "lila".to_owned(),
         }))?;
         assert_eq!(line, "{\"v\":1,\"cmd\":\"colour\",\"name\":\"lila\"}\n");
+        let line = encode(&Request::new(Command::Ask {
+            text: "hola".to_owned(),
+            silent: false,
+        }))?;
+        assert_eq!(line, "{\"v\":1,\"cmd\":\"ask\",\"text\":\"hola\"}\n");
+        let line = encode(&Request::new(Command::Memory {
+            op: "export".to_owned(),
+            key: None,
+        }))?;
+        assert_eq!(line, "{\"v\":1,\"cmd\":\"memory\",\"op\":\"export\"}\n");
         // Missing argument is a malformed request.
         assert!(decode_request("{\"v\":1,\"cmd\":\"colour\"}").is_err());
         Ok(())
@@ -341,6 +506,8 @@ mod tests {
         let s = r.state.ok_or(ProtoError::TooLong)?;
         assert!(s.outputs.is_empty());
         assert_eq!(s.overlay, "");
+        assert_eq!(s.voice, "");
+        assert_eq!(s.last_latency, Latency::default());
         Ok(())
     }
 
@@ -352,7 +519,31 @@ mod tests {
         let line = encode(&err)?;
         assert!(!line.contains("state"));
         assert_eq!(decode_response(&line)?, err);
+        let t = Response::turn(TurnReport {
+            text: "hola".into(),
+            route: "pando".into(),
+            answer: "¡Hola!".into(),
+            latency: Latency {
+                final_to_first_sentence_ms: Some(6200),
+                ..Latency::default()
+            },
+            ..TurnReport::default()
+        });
+        assert_eq!(decode_response(&encode(&t)?)?, t);
+        let x = Response::text("facts: 0".into());
+        assert_eq!(decode_response(&encode(&x)?)?, x);
         Ok(())
+    }
+
+    #[test]
+    fn latency_summary() {
+        assert_eq!(Latency::default().summary(), "none");
+        let l = Latency {
+            eos_to_final_ms: Some(12),
+            first_sentence_to_audio_ms: Some(70),
+            ..Latency::default()
+        };
+        assert_eq!(l.summary(), "eos→final 12 ms, first sentence→audio 70 ms");
     }
 
     #[test]

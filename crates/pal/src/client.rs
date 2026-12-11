@@ -1,4 +1,4 @@
-//! IPC client used by `pal talk|toggle|show|hide|status`. Blocking std I/O: no runtime needed.
+//! IPC client used by `pal talk|toggle|show|hide|status|ask|say|memory`. Blocking std I/O: no runtime needed.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -7,6 +7,8 @@ use std::time::Duration;
 use crate::ipc::{self, Command, MAX_LINE_BYTES, Request, Response};
 
 const TIMEOUT: Duration = Duration::from_secs(3);
+/// `ask` / `say` wait for the whole turn (Pando can take a while).
+const TURN_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// Client failures, each with its own exit code.
 #[derive(Debug, thiserror::Error)]
@@ -51,7 +53,11 @@ pub fn send(cmd: Command) -> Result<Response, ClientError> {
         }
         Err(e) => return Err(e.into()),
     };
-    stream.set_read_timeout(Some(TIMEOUT))?;
+    let read_timeout = match cmd {
+        Command::Ask { .. } | Command::Say { .. } => TURN_TIMEOUT,
+        _ => TIMEOUT,
+    };
+    stream.set_read_timeout(Some(read_timeout))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     (&stream).write_all(ipc::encode(&Request::new(cmd))?.as_bytes())?;
 

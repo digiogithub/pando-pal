@@ -5,12 +5,18 @@
 //! - overlay thread (`pal-overlay`) and tracker thread (`pal-tracker`), each with its own
 //!   Wayland connection; their std `mpsc` events are forwarded into one tokio channel by two
 //!   small forwarder threads;
-//! - one director task owning [`Core`] (director + perch + config); every input (overlay,
-//!   tracker, tray, IPC) is a message to it, so there is no shared mutable state;
+//! - one director task owning [`Core`] (director, perch, config, conversation controller and
+//!   fast memory); every input (overlay, tracker, tray, IPC, voice, Pando) is a message to
+//!   it, so there is no shared mutable state;
+//! - the voice task (owns the `pal-voice` handle and executes voice commands in order) and the
+//!   Pando task (owns the `pal-pando` conversation; one request at a time, each reply pumped
+//!   back as messages tagged with its turn);
 //! - the tray task (`ksni`, optional) and one task per IPC connection.
 //!
 //! Failure policy: no overlay → headless (state still changes, `status` says why); no tracker
-//! → screen-edge only; no tray → retried in the background.
+//! → screen-edge only; no tray → retried in the background; no voice workers / models →
+//! voice off (`pal ask` still works); Pando offline → spoken notice, local intents work;
+//! memory cannot be opened → everything goes to Pando.
 
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -23,15 +29,19 @@ use anyhow::{Context, Result, bail};
 use pal_character::CharState;
 use pal_config::{Colour, Config};
 use pal_overlay::{OverlayCommand, OverlayConfig, OverlayEvent, OverlayHandle};
+use pal_pando::{Ask, PandoStatus, ReplyEvent};
 use pal_tracker::TrackerEvent;
+use pal_voice::VoiceEvent;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
+use crate::conversation::{self, Controller, Effect, Event, Focus};
 use crate::director::{Action, Director, TICK_SECS};
 use crate::ipc::{self, Command, MAX_LINE_BYTES, Mode, Paths, Request, Response, State};
 use crate::scene::{CharacterScene, SceneControl, SceneParams};
+use crate::services;
 use crate::tray::{self, TrayEvent, TrayHandle, TrayModel, palette_of};
 
 /// Everything the director task receives.
@@ -43,7 +53,35 @@ enum Input {
     Tracker(TrackerEvent),
     Ipc(Command, oneshot::Sender<Response>),
     Tray(TrayEvent),
+    Voice(VoiceEvent),
+    Reply {
+        turn: u64,
+        ev: ReplyEvent,
+    },
+    AskFailed {
+        turn: u64,
+        offline: bool,
+        error: String,
+    },
+    Pando(PandoStatus),
     Shutdown,
+}
+
+/// Commands for the voice task (executed in order).
+#[derive(Debug)]
+enum VoiceCmd {
+    Start,
+    Stop,
+    Speak(String, u64),
+    StopSpeaking,
+}
+
+/// Commands for the Pando task (executed in order).
+#[derive(Debug)]
+enum PandoCmd {
+    Ask { turn: u64, ask: Ask },
+    Cancel,
+    Reset,
 }
 
 /// The overlay, when it started.
@@ -69,10 +107,21 @@ struct Core {
     overlay: Option<Overlay>,
     overlay_status: String,
     tray_status: String,
+    conv: Controller,
+    voice_tx: Option<mpsc::UnboundedSender<VoiceCmd>>,
+    pando_tx: Option<mpsc::UnboundedSender<PandoCmd>>,
+    /// (mic, speech) levels for the character.
+    levels: (f32, f32),
+    notice: Option<String>,
 }
 
 impl Core {
-    fn new(config: Config, config_path: PathBuf, overlay: Result<Overlay, String>) -> Self {
+    fn new(
+        config: Config,
+        config_path: PathBuf,
+        overlay: Result<Overlay, String>,
+        conv: Controller,
+    ) -> Self {
         let (overlay, overlay_status) = match overlay {
             Ok(o) => (Some(o), "ok".to_owned()),
             Err(e) => (None, format!("unavailable: {e}")),
@@ -85,6 +134,11 @@ impl Core {
             overlay,
             overlay_status,
             tray_status: "off".to_owned(),
+            conv,
+            voice_tx: None,
+            pando_tx: None,
+            levels: (0.0, 0.0),
+            notice: None,
         }
     }
 
@@ -104,6 +158,12 @@ impl Core {
             character: self.director.char_state().name().to_owned(),
             forced_state: self.director.forced().is_some(),
             outputs: self.director.outputs(),
+            voice: self.conv.voice_status().to_owned(),
+            pando: self.conv.pando_label(),
+            memory: self.conv.memory_label(),
+            conversation: self.conv.phase().as_str().to_owned(),
+            last_transcript: self.conv.last_transcript().to_owned(),
+            last_latency: self.conv.last_latency(),
         }
     }
 
@@ -112,6 +172,191 @@ impl Core {
             visible: self.director.visible(),
             colour: self.config.colour,
             listening: self.director.activity() == Mode::Listening,
+            notice: self.notice.clone(),
+        }
+    }
+
+    /// Feeds the conversation controller and carries out its effects (which may feed it
+    /// again, e.g. a Pando request without a Pando task).
+    fn converse(&mut self, ev: Event) {
+        let mut queue = std::collections::VecDeque::from([ev]);
+        while let Some(ev) = queue.pop_front() {
+            let fx = self.conv.handle(ev, Instant::now());
+            self.run_effects(fx, &mut queue);
+        }
+        self.director.set_activity(self.conv.mode());
+        self.flush();
+    }
+
+    /// Conversation watchdog (about once a second).
+    fn conv_tick(&mut self) {
+        let fx = self.conv.tick(Instant::now());
+        if !fx.is_empty() {
+            let mut queue = std::collections::VecDeque::new();
+            self.run_effects(fx, &mut queue);
+            while let Some(ev) = queue.pop_front() {
+                let fx = self.conv.handle(ev, Instant::now());
+                self.run_effects(fx, &mut queue);
+            }
+            self.director.set_activity(self.conv.mode());
+            self.flush();
+        }
+    }
+
+    fn run_effects(&mut self, fx: Vec<Effect>, queue: &mut std::collections::VecDeque<Event>) {
+        for e in fx {
+            debug!(effect = ?e, "conversation effect");
+            match e {
+                Effect::StartListening => {
+                    self.voice(VoiceCmd::Start);
+                }
+                Effect::StopListening => {
+                    self.voice(VoiceCmd::Stop);
+                }
+                Effect::Speak { text, id } => {
+                    if !self.voice(VoiceCmd::Speak(text, id)) {
+                        queue.push_back(Event::Voice(VoiceEvent::SpeakingFinished(id)));
+                    }
+                }
+                Effect::StopSpeaking => {
+                    self.voice(VoiceCmd::StopSpeaking);
+                }
+                Effect::Ask { turn, mut ask } => {
+                    let focus = self
+                        .director
+                        .focus()
+                        .map(|(app_id, title)| Focus { app_id, title });
+                    ask.context = conversation::app_context(focus, &self.config.context);
+                    info!(turn, context = ?ask.context, facts = ask.facts.len(), "asking pando");
+                    if !self.pando(PandoCmd::Ask { turn, ask }) {
+                        queue.push_back(Event::AskFailed {
+                            turn,
+                            offline: true,
+                            error: "pando task not running".to_owned(),
+                        });
+                    }
+                }
+                Effect::Cancel => {
+                    self.pando(PandoCmd::Cancel);
+                }
+                Effect::Reset => {
+                    self.pando(PandoCmd::Reset);
+                }
+                Effect::Show => self.director.set_visible(true),
+                Effect::Hide => self.director.set_visible(false),
+                Effect::Colour(c) => self.set_colour(c),
+                Effect::React => self.director.react(),
+                Effect::Notice(n) => self.notice = n,
+            }
+        }
+    }
+
+    /// Sends to the voice task; `false` when there is none.
+    fn voice(&self, cmd: VoiceCmd) -> bool {
+        self.voice_tx.as_ref().is_some_and(|t| t.send(cmd).is_ok())
+    }
+
+    /// Sends to the Pando task; `false` when there is none.
+    fn pando(&self, cmd: PandoCmd) -> bool {
+        self.pando_tx.as_ref().is_some_and(|t| t.send(cmd).is_ok())
+    }
+
+    /// Microphone / speech levels go straight to the scene (25–30 Hz).
+    fn on_voice(&mut self, ev: VoiceEvent) {
+        match ev {
+            VoiceEvent::MicLevel(l) => self.set_levels((l, self.levels.1)),
+            VoiceEvent::SpeechLevel(l) => self.set_levels((self.levels.0, l)),
+            other => {
+                if !matches!(other, VoiceEvent::Partial(_)) {
+                    info!(event = ?other, "voice");
+                }
+                if matches!(other, VoiceEvent::SpeakingFinished(_)) {
+                    self.levels.1 = 0.0;
+                }
+                self.converse(Event::Voice(other));
+            }
+        }
+    }
+
+    fn set_levels(&mut self, levels: (f32, f32)) {
+        let levels = if self.conv.phase() == conversation::Phase::Listening {
+            levels
+        } else {
+            (0.0, levels.1)
+        };
+        if levels == self.levels {
+            return;
+        }
+        self.levels = levels;
+        if let Some(o) = &self.overlay
+            && let Some(mut p) = o.scene.get()
+        {
+            p.mic_level = levels.0;
+            p.speech_level = levels.1;
+            o.scene.set(p);
+            o.handle.send(SceneControl::poke());
+        }
+    }
+
+    /// IPC entry point: synchronous commands answer at once; `ask` / `say` answer when the
+    /// turn ends.
+    fn submit(&mut self, cmd: Command, reply: oneshot::Sender<Response>) {
+        match cmd {
+            Command::Ask { text, silent } => {
+                if text.trim().is_empty() {
+                    let _ = reply.send(Response::err("ask needs some text"));
+                    return;
+                }
+                let (tx, rx) = oneshot::channel();
+                self.converse(Event::Ask {
+                    text,
+                    silent,
+                    reply: Some(tx),
+                });
+                defer_turn(rx, reply);
+            }
+            Command::Say { text } => {
+                if text.trim().is_empty() {
+                    let _ = reply.send(Response::err("say needs some text"));
+                    return;
+                }
+                let (tx, rx) = oneshot::channel();
+                self.converse(Event::Say {
+                    text,
+                    reply: Some(tx),
+                });
+                defer_turn(rx, reply);
+            }
+            Command::Memory { op, key } => {
+                let resp = match self.conv.memory_command(&op, key.as_deref()) {
+                    Ok(text) => Response::text(text),
+                    Err(e) => Response::err(e),
+                };
+                let _ = reply.send(resp);
+            }
+            cmd => {
+                let resp = match self.apply(&cmd) {
+                    Ok(state) => {
+                        if cmd == Command::Status {
+                            debug!("status");
+                        } else {
+                            info!(
+                                cmd = cmd.name(),
+                                visible = state.visible,
+                                mode = state.mode.as_str(),
+                                character = %state.character,
+                                "command"
+                            );
+                        }
+                        Response::ok(state)
+                    }
+                    Err(e) => {
+                        warn!(cmd = cmd.name(), "refused: {e}");
+                        Response::err(e)
+                    }
+                };
+                let _ = reply.send(resp);
+            }
         }
     }
 
@@ -125,9 +370,8 @@ impl Core {
                 self.director.set_visible(!v);
             }
             Command::Talk => {
-                let m = self.director.talk();
-                // M1 stub: voice arrives in M2.
-                info!(mode = m.as_str(), "talk (voice not implemented yet)");
+                self.director.set_visible(true);
+                self.converse(Event::Talk);
             }
             Command::Status => {}
             Command::State { name } => {
@@ -141,6 +385,9 @@ impl Core {
             Command::Colour { name } => {
                 let c: Colour = name.parse().map_err(|e| format!("{e}"))?;
                 self.set_colour(c);
+            }
+            Command::Say { .. } | Command::Ask { .. } | Command::Memory { .. } => {
+                return Err(format!("{} is answered asynchronously", cmd.name()));
             }
         }
         self.flush();
@@ -172,6 +419,7 @@ impl Core {
             }
             OverlayEvent::Clicked => {
                 self.director.on_click();
+                self.converse(Event::Talk);
             }
             OverlayEvent::DragStart { output, x, y } => self.director.on_drag_start(output, x, y),
             OverlayEvent::DragMove { output, x, y } => self.director.on_drag_move(output, x, y),
@@ -219,6 +467,8 @@ impl Core {
                         palette: palette_of(self.config.colour),
                         velocity,
                         look_at,
+                        mic_level: self.levels.0,
+                        speech_level: self.levels.1,
                     });
                     o.handle.send(SceneControl::poke());
                 }
@@ -230,6 +480,17 @@ impl Core {
             }
         }
     }
+}
+
+/// Answers an `ask` / `say` request when its turn report arrives.
+fn defer_turn(rx: oneshot::Receiver<ipc::TurnReport>, reply: oneshot::Sender<Response>) {
+    tokio::spawn(async move {
+        let resp = match rx.await {
+            Ok(report) => Response::turn(report),
+            Err(_) => Response::err("the turn was dropped (daemon shutting down?)"),
+        };
+        let _ = reply.send(resp);
+    });
 }
 
 /// Holds the single-instance lock and removes the socket on drop.
@@ -384,7 +645,31 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
         }
     }
 
-    let core = Core::new(config, config_path, overlay);
+    // Conversation: memory (soft), voice (soft), Pando (always a task; offline is a state).
+    let memory = services::open_memory(&config);
+    match &memory {
+        Ok(_) => info!("fast memory opened"),
+        Err(e) => warn!("fast memory unavailable: {e}"),
+    }
+    let mut conv = Controller::new(memory, Box::new(services::SystemPorts));
+    let (voice_tx, voice_task) = match start_voice(&config, &tx) {
+        Ok((vtx, task)) => (Some(vtx), Some(task)),
+        Err(e) => {
+            warn!("voice unavailable: {e}");
+            conv.set_voice_off(&e);
+            (None, None)
+        }
+    };
+    let (pando_tx, pando_rx) = mpsc::unbounded_channel();
+    let pando_task = tokio::spawn(pando_loop(
+        services::pando_config(&config),
+        pando_rx,
+        tx.clone(),
+    ));
+
+    let mut core = Core::new(config, config_path, overlay, conv);
+    core.voice_tx = voice_tx;
+    core.pando_tx = Some(pando_tx);
     let tray_tx = tx.clone();
     let tray = tray::spawn(
         core.tray_model(),
@@ -423,7 +708,132 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     {
         warn!("director did not stop in time");
     }
+    // The director dropped its senders: both tasks wind down (voice waits for the workers).
+    if let Some(t) = voice_task
+        && tokio::time::timeout(Duration::from_secs(4), t)
+            .await
+            .is_err()
+    {
+        warn!("voice did not stop in time");
+    }
+    if tokio::time::timeout(Duration::from_secs(3), pando_task)
+        .await
+        .is_err()
+    {
+        warn!("pando task did not stop in time");
+    }
     Ok(())
+}
+
+/// Starts the voice engine and its task. `Err` = voice off (reason).
+fn start_voice(
+    config: &Config,
+    tx: &mpsc::UnboundedSender<Input>,
+) -> Result<(mpsc::UnboundedSender<VoiceCmd>, tokio::task::JoinHandle<()>), String> {
+    let vc = services::voice_config(config)?;
+    info!(
+        stt = %vc.stt_worker.display(),
+        tts = %vc.tts_worker.display(),
+        models = %vc.models_dir.display(),
+        voice = %vc.voice,
+        "starting voice workers"
+    );
+    let (handle, mut events) = pal_voice::spawn(vc).map_err(|e| e.to_string())?;
+    let etx = tx.clone();
+    tokio::spawn(async move {
+        while let Some(ev) = events.recv().await {
+            if etx.send(Input::Voice(ev)).is_err() {
+                break;
+            }
+        }
+    });
+    let (vtx, mut vrx) = mpsc::unbounded_channel::<VoiceCmd>();
+    let task = tokio::spawn(async move {
+        while let Some(cmd) = vrx.recv().await {
+            match cmd {
+                VoiceCmd::Start => handle.start_listening().await,
+                VoiceCmd::Stop => handle.stop_listening().await,
+                VoiceCmd::Speak(text, id) => handle.speak(text, id).await,
+                VoiceCmd::StopSpeaking => handle.stop_speaking().await,
+            }
+        }
+        handle.shutdown().await;
+        debug!("voice stopped");
+    });
+    Ok((vtx, task))
+}
+
+/// Owns the Pando conversation: requests one at a time, each reply pumped back to the
+/// director tagged with its turn, status changes forwarded.
+async fn pando_loop(
+    cfg: pal_pando::PandoConfig,
+    mut rx: mpsc::UnboundedReceiver<PandoCmd>,
+    tx: mpsc::UnboundedSender<Input>,
+) {
+    let conv = match pal_pando::Conversation::connect(cfg).await {
+        Ok(c) => c,
+        Err(e) => {
+            let reason = e.to_string();
+            warn!("pando conversation unavailable: {reason}");
+            let _ = tx.send(Input::Pando(PandoStatus::Offline {
+                reason: reason.clone(),
+            }));
+            while let Some(cmd) = rx.recv().await {
+                if let PandoCmd::Ask { turn, .. } = cmd {
+                    let _ = tx.send(Input::AskFailed {
+                        turn,
+                        offline: true,
+                        error: reason.clone(),
+                    });
+                }
+            }
+            return;
+        }
+    };
+    let mut watch = conv.status_watch();
+    let _ = tx.send(Input::Pando(watch.current()));
+    let stx = tx.clone();
+    let watcher = tokio::spawn(async move {
+        while let Some(s) = watch.changed().await {
+            info!(status = ?s, "pando status");
+            if stx.send(Input::Pando(s)).is_err() {
+                break;
+            }
+        }
+    });
+    while let Some(cmd) = rx.recv().await {
+        match cmd {
+            PandoCmd::Ask { turn, ask } => match conv.ask(ask).await {
+                Ok(mut replies) => {
+                    let rtx = tx.clone();
+                    tokio::spawn(async move {
+                        while let Some(ev) = replies.recv().await {
+                            if rtx.send(Input::Reply { turn, ev }).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                Err(e) => {
+                    let offline = matches!(e, pal_pando::Error::Offline(_));
+                    warn!(turn, "pando ask failed: {e}");
+                    let _ = tx.send(Input::AskFailed {
+                        turn,
+                        offline,
+                        error: e.to_string(),
+                    });
+                }
+            },
+            PandoCmd::Cancel => conv.cancel().await,
+            PandoCmd::Reset => {
+                if let Err(e) = conv.reset().await {
+                    warn!("pando reset failed: {e}");
+                }
+            }
+        }
+    }
+    conv.cancel().await;
+    watcher.abort();
 }
 
 /// The single task that owns [`Core`]. Ticks at 60 Hz only while the director needs it.
@@ -437,6 +847,8 @@ async fn director_loop(
     let mut interval = tokio::time::interval(Duration::from_secs_f32(TICK_SECS));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_tick: Option<Instant> = None;
+    let mut watchdog = tokio::time::interval(Duration::from_secs(1));
+    watchdog.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut tray_model = core.tray_model();
     loop {
         let ticking = core.director.needs_tick();
@@ -450,29 +862,13 @@ async fn director_loop(
                     Input::Overlay(ev) => core.on_overlay(ev),
                     Input::OverlayGone => core.on_overlay_gone(),
                     Input::Tracker(ev) => core.on_tracker(ev),
-                    Input::Ipc(cmd, reply) => {
-                        let resp = match core.apply(&cmd) {
-                            Ok(state) => {
-                                if cmd == Command::Status {
-                                    debug!("status");
-                                } else {
-                                    info!(
-                                        cmd = cmd.name(),
-                                        visible = state.visible,
-                                        mode = state.mode.as_str(),
-                                        character = %state.character,
-                                        "command"
-                                    );
-                                }
-                                Response::ok(state)
-                            }
-                            Err(e) => {
-                                warn!(cmd = cmd.name(), "refused: {e}");
-                                Response::err(e)
-                            }
-                        };
-                        let _ = reply.send(resp);
+                    Input::Ipc(cmd, reply) => core.submit(cmd, reply),
+                    Input::Voice(ev) => core.on_voice(ev),
+                    Input::Reply { turn, ev } => core.converse(Event::Reply { turn, ev }),
+                    Input::AskFailed { turn, offline, error } => {
+                        core.converse(Event::AskFailed { turn, offline, error });
                     }
+                    Input::Pando(s) => core.converse(Event::Pando(s)),
                     Input::Tray(TrayEvent::Status(s)) => core.tray_status = s,
                     Input::Tray(TrayEvent::Quit) => {
                         info!("tray: quit");
@@ -499,10 +895,11 @@ async fn director_loop(
                 last_tick = Some(now);
                 core.tick(dt.min(0.1));
             }
+            _ = watchdog.tick() => core.conv_tick(),
         }
         let m = core.tray_model();
         if m != tray_model {
-            tray_model = m;
+            tray_model = m.clone();
             tray.update(m);
         }
     }
@@ -584,12 +981,40 @@ mod tests {
 
     use super::*;
 
-    fn core() -> Core {
-        Core::new(
+    #[derive(Debug)]
+    struct NoPorts;
+
+    impl conversation::Ports for NoPorts {
+        fn launch_app(&mut self, name: &str) -> Result<String, String> {
+            Err(format!("no {name} in tests"))
+        }
+        fn local_time(&self) -> (u32, u32) {
+            (9, 30)
+        }
+    }
+
+    fn controller() -> Controller {
+        let mem = pal_memory::Memory::open_in_memory(pal_memory::MemoryOptions::default())
+            .map_err(|e| e.to_string());
+        Controller::new(mem, Box::new(NoPorts))
+    }
+
+    fn core_at(path: PathBuf) -> Core {
+        let mut c = Core::new(
             Config::default(),
-            PathBuf::from("/nonexistent/pal-test/config.toml"),
+            path,
             Err("no Wayland in tests".to_owned()),
-        )
+            controller(),
+        );
+        c.on_voice(VoiceEvent::Ready);
+        c.converse(Event::Pando(PandoStatus::Online {
+            version: "v1.6.0".into(),
+        }));
+        c
+    }
+
+    fn core() -> Core {
+        core_at(PathBuf::from("/nonexistent/pal-test/config.toml"))
     }
 
     #[test]
@@ -602,7 +1027,18 @@ mod tests {
         assert!(st.visible);
         assert_eq!(st.mode, Mode::Listening);
         assert_eq!(st.character, "listening");
-        assert_eq!(c.apply(&Command::Talk)?.mode, Mode::Idle);
+        assert_eq!(st.conversation, "listening");
+        // Second talk: waiting for the transcript (drawn as thinking).
+        let st = c.apply(&Command::Talk)?;
+        assert_eq!(st.conversation, "transcribing");
+        assert_eq!(st.mode, Mode::Thinking);
+        c.on_voice(VoiceEvent::Final(String::new()));
+        let st = c.apply(&Command::Status)?;
+        assert_eq!(st.mode, Mode::Idle);
+        assert_eq!(st.character, "surprised", "didn't-hear reaction");
+        assert_eq!(st.voice, "ready");
+        assert!(st.pando.starts_with("online"));
+        assert!(st.memory.starts_with("ok"));
         let st = c.apply(&Command::Status)?;
         assert_eq!(st.colour, "alamo");
         assert!(st.overlay.starts_with("unavailable"));
@@ -636,7 +1072,7 @@ mod tests {
     fn colour_command_changes_and_persists() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("config.toml");
-        let mut c = Core::new(Config::default(), path.clone(), Err("headless".into()));
+        let mut c = core_at(path.clone());
         let st = c.apply(&Command::Colour {
             name: "Menta".into(),
         })?;
@@ -674,6 +1110,87 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ask_say_and_memory_over_ipc() -> Result<(), String> {
+        let mut c = core();
+        // Local intent: answered without Pando (no Pando task here: it would fail offline).
+        let (tx, rx) = oneshot::channel();
+        c.submit(
+            Command::Ask {
+                text: "qué hora es".into(),
+                silent: false,
+            },
+            tx,
+        );
+        let r = rx.await.map_err(|e| e.to_string())?;
+        let t = r.turn.ok_or("no turn report")?;
+        assert_eq!(t.route, "local:time");
+        assert_eq!(t.answer, "Son las nueve y media de la mañana.");
+        // A Pando question without a Pando task: offline notice, character offline.
+        let (tx, rx) = oneshot::channel();
+        c.submit(
+            Command::Ask {
+                text: "Di hola en una frase".into(),
+                silent: true,
+            },
+            tx,
+        );
+        let t = rx.await.map_err(|e| e.to_string())?.turn.ok_or("no turn")?;
+        assert_eq!(t.route, "offline");
+        assert_eq!(t.answer, conversation::say::OFFLINE);
+        // Learning + memory list.
+        let (tx, rx) = oneshot::channel();
+        c.submit(
+            Command::Ask {
+                text: "recuerda que mi proyecto principal es Pando".into(),
+                silent: true,
+            },
+            tx,
+        );
+        assert_eq!(
+            rx.await.map_err(|e| e.to_string())?.turn.map(|t| t.route),
+            Some("local:remember".to_owned())
+        );
+        let (tx, rx) = oneshot::channel();
+        c.submit(
+            Command::Memory {
+                op: "list".into(),
+                key: None,
+            },
+            tx,
+        );
+        let text = rx
+            .await
+            .map_err(|e| e.to_string())?
+            .text
+            .unwrap_or_default();
+        assert!(text.contains("mi proyecto principal es Pando"), "{text}");
+        // Say.
+        let (tx, rx) = oneshot::channel();
+        c.submit(
+            Command::Say {
+                text: "Hola, soy Pal".into(),
+            },
+            tx,
+        );
+        let t = rx.await.map_err(|e| e.to_string())?.turn.ok_or("no turn")?;
+        assert_eq!(
+            (t.route.as_str(), t.answer.as_str()),
+            ("say", "Hola, soy Pal")
+        );
+        // Empty ask is refused.
+        let (tx, rx) = oneshot::channel();
+        c.submit(
+            Command::Ask {
+                text: " ".into(),
+                silent: true,
+            },
+            tx,
+        );
+        assert!(!rx.await.map_err(|e| e.to_string())?.ok);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn respond_reports_errors_and_routes_commands() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let r = respond("{\"v\":9,\"cmd\":\"show\"}", &tx).await;
@@ -682,10 +1199,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let mut c = core();
             while let Some(Input::Ipc(cmd, reply)) = rx.recv().await {
-                let _ = reply.send(match c.apply(&cmd) {
-                    Ok(s) => Response::ok(s),
-                    Err(e) => Response::err(e),
-                });
+                c.submit(cmd, reply);
             }
         });
         assert!(respond("{\"v\":1,\"cmd\":\"hide\"}", &tx).await.ok);

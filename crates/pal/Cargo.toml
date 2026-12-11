@@ -20,6 +20,11 @@ pal-config.workspace = true
 pal-character = { path = "../pal-character" }
 pal-overlay = { path = "../pal-overlay" }
 pal-tracker = { path = "../pal-tracker" }
+pal-voice = { path = "../pal-voice" }
+pal-pando = { path = "../pal-pando" }
+pal-memory = { path = "../pal-memory" }
+# localtime_r for the "qué hora es" intent (already in the dependency tree).
+libc = "0.2"
 # StatusNotifierItem tray (same major as pando-assistant; tokio backend here).
 ksni = "0.3"
 anyhow.workspace = true

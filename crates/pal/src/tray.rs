@@ -18,11 +18,13 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 /// What the tray shows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrayModel {
     pub visible: bool,
     pub colour: Colour,
     pub listening: bool,
+    /// Short notice shown in the tooltip (Pando approval pending, voice down, muted).
+    pub notice: Option<String>,
 }
 
 /// Menu actions and status reports from the tray.
@@ -142,6 +144,7 @@ impl ksni::Tray for PalTray {
         };
         ksni::ToolTip {
             title: format!("Pando Pal · {state}"),
+            description: self.model.notice.clone().unwrap_or_default(),
             ..Default::default()
         }
     }
@@ -227,7 +230,9 @@ impl TrayHandle {
     pub fn update(&self, model: TrayModel) {
         self.tx.send_if_modified(|m| {
             let changed = *m != model;
-            *m = model;
+            if changed {
+                *m = model;
+            }
             changed
         });
     }
@@ -256,7 +261,7 @@ async fn run(mut rx: watch::Receiver<TrayModel>, sink: Sink) {
     let mut delay = RETRY_MIN;
     let mut warned = false;
     let handle = loop {
-        let model = *rx.borrow_and_update();
+        let model = rx.borrow_and_update().clone();
         let tray = PalTray {
             model,
             sink: sink.clone(),
@@ -293,7 +298,7 @@ async fn run(mut rx: watch::Receiver<TrayModel>, sink: Sink) {
     tracing::info!("tray registered");
     sink(TrayEvent::Status("registered".into()));
     while rx.changed().await.is_ok() {
-        let m = *rx.borrow_and_update();
+        let m = rx.borrow_and_update().clone();
         if handle.update(|t| t.model = m).await.is_none() {
             break;
         }
@@ -312,6 +317,7 @@ mod tests {
             visible: true,
             colour: Colour::Menta,
             listening: false,
+            notice: None,
         };
         for size in ICON_SIZES {
             let px = icon_argb(&m, size);
@@ -322,7 +328,13 @@ mod tests {
         }
         // Centre pixel is the body colour, different per palette.
         let centre = |c| {
-            let px = icon_argb(&TrayModel { colour: c, ..m }, 32);
+            let px = icon_argb(
+                &TrayModel {
+                    colour: c,
+                    ..m.clone()
+                },
+                32,
+            );
             let i = ((20 * 32 + 16) * 4) as usize;
             px[i..i + 4].to_vec()
         };

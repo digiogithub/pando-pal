@@ -1,0 +1,260 @@
+//! Wiring of the M2 services from `config.toml`: voice worker / models lookup, the Pando
+//! conversation config, the fast memory, and the [`Ports`] used by the conversation controller
+//! (app launching without a shell, local time).
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use pal_config::Config;
+use pal_memory::{DesktopEntry, Memory, MemoryOptions};
+
+use crate::conversation::Ports;
+
+/// Environment overrides of the worker binaries.
+pub const STT_ENV: &str = "PANDO_PAL_STT_WORKER";
+pub const TTS_ENV: &str = "PANDO_PAL_TTS_WORKER";
+
+/// `~/.local/share/pando-pal` (honours `$XDG_DATA_HOME`).
+pub fn data_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "pando-pal").map(|d| d.data_dir().to_path_buf())
+}
+
+/// pando-assistant's models directory (development fallback, read-only): its XDG data dir,
+/// else `~/.local/share/pando-assistant/models` (so an isolated `$XDG_DATA_HOME` still finds
+/// the models already downloaded).
+fn assistant_models_dir() -> Option<PathBuf> {
+    let xdg = directories::ProjectDirs::from("", "", "pando-assistant")
+        .map(|d| d.data_dir().join("models"));
+    let home = directories::BaseDirs::new()
+        .map(|b| b.home_dir().join(".local/share/pando-assistant/models"));
+    match (xdg, home) {
+        (Some(x), _) if x.is_dir() => Some(x),
+        (_, Some(h)) if h.is_dir() => Some(h),
+        (x, _) => x,
+    }
+}
+
+/// Worker lookup: config path → `$env` → next to `pal` → `PATH`.
+pub fn worker_path(configured: Option<&Path>, name: &str, env: &str) -> Result<PathBuf, String> {
+    if let Some(p) = configured {
+        return if p.is_file() {
+            Ok(p.to_path_buf())
+        } else {
+            Err(format!("{name}: configured path {} not found", p.display()))
+        };
+    }
+    pal_voice::locate_worker(name, env)
+        .ok_or_else(|| format!("{name} not found (config, ${env}, next to pal, PATH)"))
+}
+
+/// Models dir: config → ours (`~/.local/share/pando-pal/models`) → pando-assistant's when
+/// ours does not exist (read-only; models are passed by path, nothing is written there).
+pub fn models_dir(configured: Option<&Path>) -> PathBuf {
+    pick_models_dir(
+        configured,
+        data_dir().map(|d| d.join("models")),
+        assistant_models_dir(),
+    )
+}
+
+fn pick_models_dir(
+    configured: Option<&Path>,
+    ours: Option<PathBuf>,
+    fallback: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(p) = configured {
+        return p.to_path_buf();
+    }
+    let ours = ours.unwrap_or_else(|| PathBuf::from("models"));
+    if ours.is_dir() {
+        return ours;
+    }
+    match fallback {
+        Some(f) if f.is_dir() => f,
+        _ => ours,
+    }
+}
+
+/// Voice engine config from `[voice]`.
+pub fn voice_config(cfg: &Config) -> Result<pal_voice::VoiceConfig, String> {
+    let v = &cfg.voice;
+    let stt = worker_path(v.stt_worker.as_deref(), "pando-stt", STT_ENV)?;
+    let tts = worker_path(v.tts_worker.as_deref(), "pando-tts", TTS_ENV)?;
+    let mut vc = pal_voice::VoiceConfig::new(stt, tts, models_dir(v.models_dir.as_deref()));
+    vc.voice.clone_from(&v.voice);
+    vc.language.clone_from(&v.language);
+    vc.end_of_speech = Duration::from_millis(v.end_of_speech_ms.clamp(200, 5000));
+    Ok(vc)
+}
+
+/// Pando conversation config (session id kept in the data dir).
+pub fn pando_config(cfg: &Config) -> pal_pando::PandoConfig {
+    let session = data_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("pando-session");
+    let mut pc = pal_pando::PandoConfig::new(session);
+    pc.endpoint.clone_from(&cfg.pando_endpoint);
+    pc.model.clone_from(&cfg.model);
+    pc
+}
+
+/// Opens `memory.db` in the data dir. `Err("off")` when disabled in the config.
+pub fn open_memory(cfg: &Config) -> Result<Memory, String> {
+    if !cfg.memory.enabled {
+        return Err("off".to_owned());
+    }
+    let dir = data_dir().ok_or("error: no data directory ($HOME unset?)")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("error: {}: {e}", dir.display()))?;
+    let opts = MemoryOptions {
+        lang: speech::Lang::from_code(&cfg.voice.language),
+        log_utterances: cfg.memory.log_utterances,
+        ..MemoryOptions::default()
+    };
+    Memory::open_with(dir.join("memory.db"), opts).map_err(|e| format!("error: {e}"))
+}
+
+/// The argv candidates to launch `entry`, in order: `gtk-launch <id>`, then
+/// `gio launch <path>`. Never a shell (Q8).
+pub fn launch_commands(entry: &DesktopEntry) -> Vec<(String, Vec<OsString>)> {
+    vec![
+        ("gtk-launch".to_owned(), vec![OsString::from(&entry.id)]),
+        (
+            "gio".to_owned(),
+            vec![
+                OsString::from("launch"),
+                entry.path.clone().into_os_string(),
+            ],
+        ),
+    ]
+}
+
+/// Real ports: desktop entries + `gtk-launch`, libc local time.
+#[derive(Debug, Default)]
+pub struct SystemPorts;
+
+impl Ports for SystemPorts {
+    fn launch_app(&mut self, name: &str) -> Result<String, String> {
+        let entry = pal_memory::find_desktop_entry(name)
+            .ok_or_else(|| format!("no desktop entry matches {name:?}"))?;
+        let mut last = String::new();
+        for (prog, args) in launch_commands(&entry) {
+            match Command::new(&prog)
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(mut child) => {
+                    tracing::info!(app = %entry.id, launcher = %prog, "launching");
+                    // Reap the launcher (it exits as soon as the app is started).
+                    let _ = std::thread::Builder::new()
+                        .name("pal-launch-reap".to_owned())
+                        .spawn(move || child.wait());
+                    return Ok(entry.name);
+                }
+                Err(e) => last = format!("{prog}: {e}"),
+            }
+        }
+        Err(last)
+    }
+
+    fn local_time(&self) -> (u32, u32) {
+        local_time()
+    }
+}
+
+/// Local wall-clock `(hour, minute)` via `localtime_r` (honours `TZ` / `/etc/localtime`).
+pub fn local_time() -> (u32, u32) {
+    // SAFETY: `time(NULL)` has no preconditions; `localtime_r` writes into our zeroed `tm`
+    // and is thread-safe. On failure it returns NULL and we fall back to UTC.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            let secs = u64::try_from(t).unwrap_or(0);
+            return (((secs / 3600) % 24) as u32, ((secs / 60) % 60) as u32);
+        }
+        (
+            u32::try_from(tm.tm_hour).unwrap_or(0),
+            u32::try_from(tm.tm_min).unwrap_or(0),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn models_dir_order() -> Result<(), Box<dyn std::error::Error>> {
+        let d = tempfile::tempdir()?;
+        let ours = d.path().join("pal/models");
+        let theirs = d.path().join("assistant/models");
+        let conf = d.path().join("conf");
+        // Configured wins, even when missing.
+        assert_eq!(
+            pick_models_dir(Some(&conf), Some(ours.clone()), Some(theirs.clone())),
+            conf
+        );
+        // Neither exists: ours (so the error names our dir).
+        assert_eq!(
+            pick_models_dir(None, Some(ours.clone()), Some(theirs.clone())),
+            ours
+        );
+        std::fs::create_dir_all(&theirs)?;
+        assert_eq!(
+            pick_models_dir(None, Some(ours.clone()), Some(theirs.clone())),
+            theirs
+        );
+        std::fs::create_dir_all(&ours)?;
+        assert_eq!(
+            pick_models_dir(None, Some(ours.clone()), Some(theirs)),
+            ours
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn configured_worker_must_exist() -> Result<(), Box<dyn std::error::Error>> {
+        let d = tempfile::tempdir()?;
+        let w = d.path().join("pando-stt");
+        assert!(worker_path(Some(&w), "pando-stt", "PAL_TEST_UNSET_ENV").is_err());
+        std::fs::write(&w, b"")?;
+        assert_eq!(worker_path(Some(&w), "pando-stt", "PAL_TEST_UNSET_ENV")?, w);
+        Ok(())
+    }
+
+    #[test]
+    fn launch_is_argv_only() {
+        let e = DesktopEntry {
+            id: "firefox.desktop".into(),
+            name: "Firefox".into(),
+            exec: "firefox %u; rm -rf /".into(),
+            path: PathBuf::from("/usr/share/applications/firefox.desktop"),
+        };
+        let cmds = launch_commands(&e);
+        assert_eq!(cmds[0].0, "gtk-launch");
+        assert_eq!(cmds[0].1, vec![OsString::from("firefox.desktop")]);
+        assert_eq!(cmds[1].0, "gio");
+        assert_eq!(
+            cmds[1].1,
+            vec![
+                OsString::from("launch"),
+                OsString::from("/usr/share/applications/firefox.desktop")
+            ]
+        );
+        // Exec= is never used.
+        assert!(cmds.iter().all(
+            |(p, a)| !p.contains("sh") && a.iter().all(|x| !x.to_string_lossy().contains("rm"))
+        ));
+    }
+
+    #[test]
+    fn local_time_is_in_range() {
+        let (h, m) = local_time();
+        assert!(h < 24 && m < 60);
+    }
+}

@@ -18,6 +18,10 @@ pub struct SceneParams {
     pub palette: Palette,
     pub velocity: (f32, f32),
     pub look_at: Option<(f32, f32)>,
+    /// Microphone level 0..1 while listening.
+    pub mic_level: f32,
+    /// TTS output level 0..1 while speaking.
+    pub speech_level: f32,
 }
 
 impl SceneParams {
@@ -27,6 +31,8 @@ impl SceneParams {
             palette,
             velocity: (0.0, 0.0),
             look_at: None,
+            mic_level: 0.0,
+            speech_level: 0.0,
         }
     }
 }
@@ -119,6 +125,8 @@ pub fn apply(c: &mut Character, p: &SceneParams) {
     let mut inputs: Inputs = c.inputs();
     inputs.velocity = p.velocity;
     inputs.look_at = p.look_at;
+    inputs.mic_level = p.mic_level;
+    inputs.speech_level = p.speech_level;
     c.set_inputs(inputs);
     c.set_state(p.state);
 }
@@ -153,6 +161,8 @@ mod tests {
             palette: Palette::Menta,
             velocity: (10.0, 0.0),
             look_at: Some((1.0, 2.0)),
+            mic_level: 0.5,
+            speech_level: 0.25,
         });
         // A zero step (what `poke` runs) syncs without advancing time.
         scene.step(0.0);
@@ -161,6 +171,8 @@ mod tests {
         assert_eq!(c.palette(), Palette::Menta);
         assert_eq!(c.inputs().look_at, Some((1.0, 2.0)));
         assert_eq!(c.inputs().velocity, (10.0, 0.0));
+        assert_eq!(c.inputs().mic_level, 0.5);
+        assert_eq!(c.inputs().speech_level, 0.25);
         assert_eq!(ctl.get().map(|p| p.state), Some(CharState::Thinking));
     }
 

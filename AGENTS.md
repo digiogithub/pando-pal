@@ -41,7 +41,12 @@ Rules for AI agents working in this repository.
   `rust-toolchain.toml` matches pando-assistant's.
 - `crates/pal/` — the `pal` binary: `main.rs` (clap CLI), `daemon.rs` (single-instance lock,
   stale-socket cleanup, IPC server, the director task that owns all state and wires overlay +
-  tracker + tray + IPC; graceful shutdown), `director.rs` (pure motion logic: resting /
+  tracker + tray + IPC + voice task + Pando task; graceful shutdown that waits for the voice
+  workers), `conversation.rs` (conversation controller: pure state machine Event → Effect,
+  owns the fast memory; idle/listening/transcribing/thinking/speaking, local intents, Pando
+  turns, barge-in, offline notice, latencies; unit-tested with fake ports and in-memory
+  memory), `services.rs` (config → voice/Pando/memory, worker and models lookup, app launch
+  via `gtk-launch`/`gio launch` argv, local time), `director.rs` (pure motion logic: resting /
   perched / falling / dragging / surprised / hidden, owns `pal_tracker::perch::Perch`,
   unit-tested with fake time), `scene.rs` (`CharacterScene`: `pal_overlay::Scene` over
   `pal_character::Character`, driven through `SceneControl`), `tray.rs` (ksni tray, retries
@@ -62,7 +67,8 @@ Rules for AI agents working in this repository.
 - `crates/pal-memory/` — fast memory (SQLite), normaliser, intent matcher, built-ins,
   explicit learning, desktop-entry lookup (never executes anything).
 - `docs/spikes/` — spike reports (S3 = reuse/build of pando-assistant crates).
-- `docs/m1-design.md` (M1 contracts), `docs/m1-checklist.md` (manual visual checklist).
+- `docs/m1-design.md` (M1 contracts), `docs/m2-design.md` (voice/Pando/memory contracts),
+  `docs/m1-checklist.md` (manual checklist: M1 visuals + "Voice (M2)").
 
 ## Commands
 - Cargo lives at `~/.cargo/bin/cargo` (often not on PATH in agent shells).
@@ -74,9 +80,17 @@ Rules for AI agents working in this repository.
   (see `docs/spikes/S3-reuse-build.md`).
 - Run: `pal daemon` (logs to stderr, filter with `PAL_LOG`, e.g. `PAL_LOG=debug`), then
   `pal status [--json]|talk|toggle|show|hide`, `pal state <name|auto>` (debug: force the
-  character state), `pal colour <name>` (live + saved to config.toml), `pal doctor`.
+  character state), `pal colour <name>` (live + saved to config.toml), `pal doctor`,
+  `pal ask [--silent] [--json] "<text>"` (full turn from text, prints answer + timings),
+  `pal say "<text>"` (TTS only), `pal memory list|forget <words|#id>|export`.
+- Voice workers: config `[voice]` → `PANDO_PAL_STT_WORKER`/`PANDO_PAL_TTS_WORKER` → next to
+  `pal` → `PATH`. Models: config → `$XDG_DATA_HOME/pando-pal/models` → pando-assistant's
+  models dir (read-only fallback). `pal ask` / `pal say` play audio on the real speakers:
+  use `--silent` in automated runs.
   The daemon survives without overlay (headless), without tracker (screen-edge only) and
-  without tray (retries); `pal status` reports each. Client exit codes: 3 daemon not running, 4 IPC error, 5 refused, 2 not implemented.
+  without tray (retries), without voice workers (voice off), with Pando offline and without
+  memory; `pal status` reports each (voice, pando, memory, conversation phase, last
+  transcript and latencies). Client exit codes: 3 daemon not running, 4 IPC error, 5 refused, 2 not implemented.
 - Isolated manual runs: set `PANDO_PAL_SOCKET=<path>` and `XDG_CONFIG_HOME`/`XDG_DATA_HOME`
   to a scratch dir so the real socket and `~/.config/pando-pal` are untouched. From an agent
   shell add `WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/$(id -u)`; with no monitor
