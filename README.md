@@ -6,8 +6,9 @@ of windows or of the screen, and talks with you by voice. Click it (or a hotkey)
 it transcribes locally, answers fast from a small local memory when it can, and otherwise
 forwards the request to a running Pando instance using Pando's own LLM configuration.
 
-> **Status:** project created on 2026-12-11. Analysis and application proposal in progress
-> (see `docs/brief.md`). No code yet.
+> **Status:** 2026-12-11 — application proposal written (`docs/proposal.md`), awaiting
+> decisions. Recommended stack: Rust (layer-shell overlay with smithay-client-toolkit +
+> tiny-skia, voice workers and Pando client reused from pando-assistant). No app code yet.
 
 ## Goals
 

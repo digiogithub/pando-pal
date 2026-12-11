@@ -21,7 +21,11 @@ Rules for AI agents working in this repository.
 - Keep `README.md` (humans) and this file (agents) up to date when the project changes.
 
 ## Layout
-- `docs/` — brief, proposal, ADRs.
+- `docs/` — `brief.md` (requirements), `proposal.md` (stack, architecture, milestones,
+  open decisions), ADRs later.
+- `spikes/` — throwaway experiments, one folder each with its own README; never depended on
+  by the app. `spikes/toplevel-geometry/`: Rust CLI that dumps COSMIC toplevel info/geometry
+  (`~/.cargo/bin/cargo run --release -- --seconds 20`; cargo may not be on PATH in agent shells).
 
 ## Commands
 - TBD once the stack is decided.
