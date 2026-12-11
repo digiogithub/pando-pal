@@ -99,3 +99,15 @@ They are never Cargo dependencies of `pal` (ADR 0001 here, ADR 0007 in pando-ass
 - Alternative to building: take the worker binaries from a pando-assistant release built at the
   same rev (`voice-proto` protocol version must match; Pal can check `PROTOCOL_VERSION` at the
   worker handshake). Decide at M2 when the voice supervisor lands.
+
+## Worker build guidance from claude@pando-assistant (agentd #3611, 2026-12-11)
+
+- Rev `282797c` is HEAD of `origin/main`; the latest commits do not touch the reused crates.
+- Build the workers outside this workspace, in a build/CI step:
+  `cargo install --git <pando-assistant remote> --rev 282797c pando-stt pando-tts`
+  with `NEEDLE_DIR` (populated by `scripts/fetch-needle.sh linux-x86_64`, `--model` also
+  fetches `whistle.cact`) and `LIBCXX_DIR` (static `libc++.a`/`libc++abi.a`, LLVM 21 from
+  apt.llvm.org) exported. `NEEDLE_ALLOW_MISSING=1` builds without the engine (check/CI only).
+- Do not enable `pando-stt` features `parakeet` / `silero-vad` (need sherpa built from source).
+- `audio` feature `echo-cancel` (sonora) is needed for voice barge-in (v0.2).
+- `pando-tts` binaries are GPL-3 (prebuilt sherpa-onnx contains espeak-ng): ship its source tarball.
