@@ -108,6 +108,10 @@ impl Default for ContextConfig {
     }
 }
 
+/// Pando model suggested for voice turns (fast first token; measured 2026-12-11: 2.6 s vs
+/// 3.2–6.2 s with Pando's automatic routing). Written into new config files only.
+pub const SUGGESTED_VOICE_MODEL: &str = "copilot.claude-haiku-5.5";
+
 /// Default TTS voice (a model directory name).
 pub const DEFAULT_VOICE: &str = "piper-es_ES-davefx-medium";
 
@@ -233,7 +237,12 @@ pub struct Config {
     pub voice: VoiceSettings,
     /// Pando base URL; `None` means discovery (instance registry + fallback port).
     pub pando_endpoint: Option<String>,
-    /// Pando model id for Pal's session; `None` lets Pando pick its default.
+    /// Pando model id for Pal's session; `None` (key absent) lets Pando pick its default.
+    ///
+    /// A missing key always means "Pando decides" (field-level serde default), while a
+    /// freshly created config file starts with [`SUGGESTED_VOICE_MODEL`] because Pando's
+    /// automatic routing adds seconds of latency before the first token.
+    #[serde(default)]
     pub model: Option<String>,
     /// Application context sent to Pando.
     pub context: ContextConfig,
@@ -251,7 +260,7 @@ impl Default for Config {
             colour: Colour::default(),
             voice: VoiceSettings::default(),
             pando_endpoint: None,
-            model: None,
+            model: Some(SUGGESTED_VOICE_MODEL.to_owned()),
             context: ContextConfig::default(),
             memory: MemorySettings::default(),
             decision: DecisionSettings::default(),
@@ -288,7 +297,7 @@ impl Config {
                     fs::create_dir_all(dir).map_err(io_err)?;
                 }
                 let body = format!(
-                    "# Pando Pal configuration. Missing fields take their defaults.\n\n{}",
+                    "# Pando Pal configuration. Missing fields take their defaults.\n# Remove `model` to let Pando pick its own model (slower first answer).\n\n{}",
                     cfg.to_toml()?
                 );
                 fs::write(path, body).map_err(io_err)?;
@@ -309,7 +318,7 @@ impl Config {
             fs::create_dir_all(dir).map_err(io_err)?;
         }
         let body = format!(
-            "# Pando Pal configuration. Missing fields take their defaults.\n\n{}",
+            "# Pando Pal configuration. Missing fields take their defaults.\n# Remove `model` to let Pando pick its own model (slower first answer).\n\n{}",
             self.to_toml()?
         );
         let tmp = path.with_extension("toml.tmp");
@@ -342,13 +351,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_model_key_means_pando_decides() -> Result<(), ConfigError> {
+        let c = Config::parse("colour = \"menta\"\n", Path::new("x"))?;
+        assert_eq!(c.model, None);
+        Ok(())
+    }
+
+    #[test]
     fn defaults() {
         let c = Config::default();
         assert_eq!(c.colour, Colour::Alamo);
         assert!(c.context.send_title);
         assert!(c.context.exclude_apps.is_empty());
         assert_eq!(c.pando_endpoint, None);
-        assert_eq!(c.model, None);
+        assert_eq!(c.model.as_deref(), Some(SUGGESTED_VOICE_MODEL));
         assert_eq!(c.voice.voice, DEFAULT_VOICE);
         assert_eq!(c.voice.language, "es");
         assert_eq!(c.voice.end_of_speech_ms, 600);
@@ -363,8 +379,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_file_is_all_defaults() -> Result<(), ConfigError> {
-        assert_eq!(Config::parse("", Path::new("x"))?, Config::default());
+    fn empty_file_is_all_defaults_except_model() -> Result<(), ConfigError> {
+        // A missing `model` key means "Pando decides"; only new files get the suggestion.
+        let expected = Config {
+            model: None,
+            ..Config::default()
+        };
+        assert_eq!(Config::parse("", Path::new("x"))?, expected);
         Ok(())
     }
 

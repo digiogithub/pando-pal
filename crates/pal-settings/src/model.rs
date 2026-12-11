@@ -404,7 +404,7 @@ mod tests {
         let c = Config::default();
         let f = Form::from_config(&c);
         assert_eq!(f.endpoint, "");
-        assert_eq!(f.model, "");
+        assert_eq!(f.model, pal_config::SUGGESTED_VOICE_MODEL);
         assert_eq!(f.apply(&c)?, c);
         Ok(())
     }

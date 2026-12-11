@@ -87,6 +87,7 @@ pub enum Message {
     EndOfSpeech(f64),
     Endpoint(String),
     Model(String),
+    UseSuggestedModel,
     SendTitle(bool),
     NewApp(String),
     AddApp,
@@ -341,12 +342,17 @@ impl App {
                 widget::text_input("Pando decides", &self.form.model)
                     .on_input(Message::Model)
                     .width(Length::Fixed(320.0)),
+            ))
+            .add(settings::item(
+                "Suggested for voice",
+                widget::button::standard(pal_config::SUGGESTED_VOICE_MODEL)
+                    .on_press(Message::UseSuggestedModel),
             ));
         widget::column::with_children(vec![
             conn.into(),
             widget::text::caption(
-                "Leave the endpoint empty to find Pando automatically, and the model empty to \
-                 let Pando pick its default.",
+                "Leave the endpoint empty to find Pando automatically. Leave the model empty to \
+                 let Pando pick (its automatic routing adds seconds before the first answer).",
             )
             .into(),
             restart_hint("Pando changes apply after restarting the daemon (`pal daemon`)."),
@@ -633,6 +639,9 @@ impl cosmic::Application for App {
             Message::EndOfSpeech(ms) => self.form.set_end_of_speech(ms),
             Message::Endpoint(s) => self.form.endpoint = s,
             Message::Model(s) => self.form.model = s,
+            Message::UseSuggestedModel => {
+                self.form.model = pal_config::SUGGESTED_VOICE_MODEL.to_owned();
+            }
             Message::SendTitle(b) => self.form.send_title = b,
             Message::NewApp(s) => self.new_app = s,
             Message::AddApp => {
