@@ -127,6 +127,8 @@ fn table() -> Vec<(&'static str, Exp)> {
         // fuzzy but not trusted
         ("recuerdo que mi gato se llama Tom", Unsure),
         ("abra firefox", Unsure),
+        ("ponte de color mentta", Unsure),
+        ("cambia el color a liila", Unsure),
         // negatives: questions or statements that merely contain a trigger word
         ("¿Cómo se dice calla en inglés?", Not),
         ("para qué sirve esto", Not),

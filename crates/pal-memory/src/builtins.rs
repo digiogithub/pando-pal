@@ -347,8 +347,26 @@ fn colour_explicit(c: &Captures<'_>) -> Option<(Intent, f32)> {
     }
     match canonical_colour(&norm) {
         Some(p) => Some((Intent::SetColour(p.to_string()), 1.0)),
-        None => Some((Intent::SetColour(norm), 0.9)),
+        // Probably a misheard palette name ("mentta"): offer the palette but stay below the
+        // execution threshold, so System One (or Pando) confirms it.
+        None => match near_palette(&norm) {
+            Some(p) => Some((Intent::SetColour(p.to_string()), 0.7)),
+            None => Some((Intent::SetColour(norm), 0.9)),
+        },
     }
+}
+
+/// Palette whose name is within edit distance 2 of a single-word colour slot.
+fn near_palette(norm: &str) -> Option<&'static str> {
+    if norm.contains(' ') || norm.chars().count() < 4 {
+        return None;
+    }
+    crate::intent::PALETTES
+        .iter()
+        .map(|p| (crate::fuzzy::levenshtein(norm, p), *p))
+        .filter(|(d, _)| *d <= 2)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, p)| p)
 }
 
 fn colour_strict(c: &Captures<'_>) -> Option<(Intent, f32)> {

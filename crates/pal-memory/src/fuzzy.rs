@@ -24,7 +24,6 @@ pub(crate) fn lev(a: &[char], b: &[char]) -> usize {
 }
 
 /// Levenshtein distance over chars.
-#[cfg(test)]
 pub(crate) fn levenshtein(a: &str, b: &str) -> usize {
     let a: Vec<char> = a.chars().collect();
     let b: Vec<char> = b.chars().collect();
