@@ -40,11 +40,23 @@ Rules for AI agents working in this repository.
   bump them together. `.cargo/config.toml` sets `git-fetch-with-cli` (SSH host alias).
   `rust-toolchain.toml` matches pando-assistant's.
 - `crates/pal/` — the `pal` binary: `main.rs` (clap CLI), `daemon.rs` (single-instance lock,
-  stale-socket cleanup, IPC server, state), `ipc.rs` (versioned newline-delimited JSON
+  stale-socket cleanup, IPC server, the director task that owns all state and wires overlay +
+  tracker + tray + IPC; graceful shutdown), `director.rs` (pure motion logic: resting /
+  perched / falling / dragging / surprised / hidden, owns `pal_tracker::perch::Perch`,
+  unit-tested with fake time), `scene.rs` (`CharacterScene`: `pal_overlay::Scene` over
+  `pal_character::Character`, driven through `SceneControl`), `tray.rs` (ksni tray, retries
+  while there is no StatusNotifierWatcher), `ipc.rs` (versioned newline-delimited JSON
   protocol, socket paths), `client.rs` (blocking IPC client, exit codes), `doctor.rs`
   (environment report; exercises the reused pando-assistant crates).
+- `crates/pal-character/` — pure character model: states, springs, tiny-skia render, SVG export.
+- `crates/pal-overlay/` — SCTK layer-shell surface on its own thread; renders a `Scene`,
+  reports pointer gestures and outputs. Starts hidden; `Hide` destroys the surface.
+- `crates/pal-tracker/` — COSMIC toplevel tracker thread + pure perch logic (`perch.rs`).
+- Dependency rule: `pal-character`, `pal-overlay`, `pal-tracker` never depend on each other;
+  only `pal` depends on all three.
 - `crates/pal-config/` — `config.toml` schema with defaults, load/create.
 - `docs/spikes/` — spike reports (S3 = reuse/build of pando-assistant crates).
+- `docs/m1-design.md` (M1 contracts), `docs/m1-checklist.md` (manual visual checklist).
 
 ## Commands
 - Cargo lives at `~/.cargo/bin/cargo` (often not on PATH in agent shells).
@@ -54,8 +66,14 @@ Rules for AI agents working in this repository.
   warning-free), `cargo fmt --all`.
 - Build deps: `pkg-config libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev`
   (see `docs/spikes/S3-reuse-build.md`).
-- Run: `pal daemon` (logs to stderr, filter with `PAL_LOG`), then `pal status|talk|toggle|show|hide`,
-  `pal doctor`. Client exit codes: 3 daemon not running, 4 IPC error, 5 refused, 2 not implemented.
+- Run: `pal daemon` (logs to stderr, filter with `PAL_LOG`, e.g. `PAL_LOG=debug`), then
+  `pal status [--json]|talk|toggle|show|hide`, `pal state <name|auto>` (debug: force the
+  character state), `pal colour <name>` (live + saved to config.toml), `pal doctor`.
+  The daemon survives without overlay (headless), without tracker (screen-edge only) and
+  without tray (retries); `pal status` reports each. Client exit codes: 3 daemon not running, 4 IPC error, 5 refused, 2 not implemented.
 - Isolated manual runs: set `PANDO_PAL_SOCKET=<path>` and `XDG_CONFIG_HOME`/`XDG_DATA_HOME`
-  to a scratch dir so the real socket and `~/.config/pando-pal` are untouched.
+  to a scratch dir so the real socket and `~/.config/pando-pal` are untouched. From an agent
+  shell add `WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/$(id -u)`; with no monitor
+  the overlay reports no outputs and the character stays unplaced. Kill only the daemon you
+  started.
 - Never add `pando-stt` / `pando-tts` (or sherpa-onnx, needle-sys) as dependencies of `pal`.

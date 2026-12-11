@@ -2,8 +2,11 @@
 
 mod client;
 mod daemon;
+mod director;
 mod doctor;
 mod ipc;
+mod scene;
+mod tray;
 
 use std::process::ExitCode;
 
@@ -47,6 +50,17 @@ enum Cmd {
     },
     /// Check the environment: config, daemon, Pando, models, audio.
     Doctor,
+    /// Debug: force the character state (idle, perched, dragging, falling, listening,
+    /// thinking, speaking, sleeping, offline, surprised); `auto` returns control.
+    State {
+        /// State name, or `auto`.
+        name: String,
+    },
+    /// Change the character colour (alamo, coral, menta, cielo, lila, grafito) and save it.
+    Colour {
+        /// Colour name.
+        name: String,
+    },
 }
 
 fn init_logging() {
@@ -58,6 +72,7 @@ fn init_logging() {
 }
 
 fn client(cmd: Command, json: bool) -> ExitCode {
+    let is_status = cmd == Command::Status;
     match client::send(cmd) {
         Ok(resp) => {
             if let Some(s) = resp.state {
@@ -69,13 +84,28 @@ fn client(cmd: Command, json: bool) -> ExitCode {
                             return ExitCode::from(1);
                         }
                     }
-                } else if cmd == Command::Status {
+                } else if is_status {
                     println!("pal daemon running (pid {}, v{})", s.pid, s.version);
-                    println!("  visible  {}", s.visible);
-                    println!("  mode     {}", s.mode.as_str());
-                    println!("  colour   {}", s.colour);
-                    println!("  uptime   {}s", s.uptime_secs);
-                    println!("  config   {}", s.config_path.display());
+                    println!("  visible    {}", s.visible);
+                    println!("  mode       {}", s.mode.as_str());
+                    let forced = if s.forced_state { " (forced)" } else { "" };
+                    println!("  character  {}{forced}", s.character);
+                    println!("  motion     {}", s.motion);
+                    println!("  colour     {}", s.colour);
+                    println!("  overlay    {}", s.overlay);
+                    println!("  tracker    {}", s.tracker);
+                    println!("  tray       {}", s.tray);
+                    if s.outputs.is_empty() {
+                        println!("  outputs    none");
+                    }
+                    for o in &s.outputs {
+                        println!(
+                            "  output     {} {}x{}+{}+{} scale {}",
+                            o.name, o.width, o.height, o.x, o.y, o.scale
+                        );
+                    }
+                    println!("  uptime     {}s", s.uptime_secs);
+                    println!("  config     {}", s.config_path.display());
                 }
             }
             ExitCode::SUCCESS
@@ -117,6 +147,8 @@ fn main() -> ExitCode {
         Cmd::Show => client(Command::Show, false),
         Cmd::Hide => client(Command::Hide, false),
         Cmd::Status { json } => client(Command::Status, json),
+        Cmd::State { name } => client(Command::State { name }, false),
+        Cmd::Colour { name } => client(Command::Colour { name }, false),
         Cmd::Settings => not_implemented("settings"),
         Cmd::Models => not_implemented("models"),
     }

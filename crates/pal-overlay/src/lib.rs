@@ -70,7 +70,9 @@ pub enum OverlayCommand {
     Show,
     /// Destroy the surface. Any gesture in progress ends without an event.
     Hide,
-    /// Put the feet at `(x, y)` on `output` (output-local logical px), clamped to the output.
+    /// Put the feet at `(x, y)` on `output` (output-local logical px). Horizontally the canvas
+    /// stays inside the output; vertically the feet are clamped to `[24, height]` and the
+    /// canvas may overflow the output.
     /// A different output recreates the surface there. An unknown output name is remembered
     /// and applied when that output appears; meanwhile the compositor picks the output.
     MoveFeetTo { output: String, x: f32, y: f32 },

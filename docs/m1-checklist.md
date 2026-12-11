@@ -1,0 +1,73 @@
+# M1 manual checklist: Pal on screen
+
+For José, on the COSMIC desktop with a monitor. Visual checks cannot run headless; the
+automated tests cover the director logic with fake time (`crates/pal/src/director.rs`),
+perch rules (`pal-tracker`), overlay geometry (`pal-overlay`) and the character
+(`pal-character`). Written 2026-12-11.
+
+## Setup
+
+```sh
+~/.cargo/bin/cargo build --release -p pal
+# Logs to stderr; PAL_LOG takes tracing filters (info by default).
+PAL_LOG=debug target/release/pal daemon
+# Quieter, only Pal's own modules at debug:
+PAL_LOG=info,pal=debug,pal_overlay=debug,pal_tracker=debug target/release/pal daemon
+```
+
+Isolated run (does not touch the real socket or `~/.config/pando-pal`):
+
+```sh
+export PANDO_PAL_SOCKET=/tmp/pal-test/pal.sock XDG_CONFIG_HOME=/tmp/pal-test/cfg XDG_DATA_HOME=/tmp/pal-test/data
+target/release/pal daemon   # the CLI commands below need the same PANDO_PAL_SOCKET
+```
+
+`pal status` shows overlay / tracker / tray availability, motion mode, character state and
+the outputs at every step; use it when something looks wrong.
+
+### Talk hotkey (COSMIC custom shortcut)
+
+COSMIC Settings → Keyboard → Keyboard shortcuts → Custom shortcuts → Add shortcut:
+name `Pal talk`, command `pal talk` (absolute path if `pal` is not on `PATH`, e.g.
+`/home/sevir/.cargo/bin/pal talk` or the `target/release/pal` path), then press the key
+combination. In M1 `talk` only toggles the listening pose (voice arrives in M2).
+
+## Checks
+
+Mark each with OK / FAIL + note.
+
+| # | Action | Expected |
+|---|---|---|
+| 1 | Start `pal daemon` | Character appears at the bottom-right of the first output (feet ≈ 160 px from the right edge, on the bottom edge). `pal status`: overlay `ok`, tracker `running (N windows)`, motion `resting on <output>`. |
+| 2 | Watch for 30 s | Idle animation: breathing, blinks every 2–6 s, glances, an occasional hop. No flicker, no black box around the body. |
+| 3 | Click the body | Toggles listening (grows, big eyes, aura rings) / back to idle. Log: `character clicked mode=listening`. |
+| 4 | Click just outside the body (inside the 192 px square) | Click goes through to the window/desktop below (click-through). |
+| 5 | Drag the character | It follows the pointer exactly, stretches along the motion, wide eyes. |
+| 6 | Drop with the feet near (±24 px) a window's top edge | Perches on the title bar at that x; flattened bottom; looks towards the window. `pal status`: `perched on <app_id>`. |
+| 7 | Move that window | The character follows with a slight spring lag and sways. |
+| 8 | Resize the window from the left/right edge | During the interactive resize it may stay put; on release it slides to the new anchor. |
+| 9 | Minimise the window | Character hides. Restore → reappears on the title bar. |
+| 10 | Switch workspace | Character hides; switching back shows it again on the window. |
+| 11 | Put another app fullscreen on the same output | Character hides; leaving fullscreen shows it again. |
+| 12 | Focus another window that covers the perch point | Character hides (occluded); focus the perched window again → reappears. |
+| 13 | Close the perched window | Surprised jump (~0.6 s), then falls to the bottom edge with a landing squash, then idle. |
+| 14 | Drop on the desktop (far from any top edge) | Falls with gravity to the bottom edge of that output, squash on landing. |
+| 15 | Multi-monitor: drag towards the other monitor and drop past the edge | While dragging, the character stays clamped to the current output (moving the surface to another output would end the pointer grab). On drop it reappears on the other output at the drop point and falls/perches there. |
+| 16 | Scale 125 % and 150 % (Settings → Displays) | Character is crisp (no blur), same logical size, hit area matches the body. After a scale/resolution change it stays on the bottom edge. |
+| 17 | Tray (needs the COSMIC status area applet in the panel) | Icon shows the character in the current colour. Menu: Hide/Show toggles, Talk toggles listening, Colour submenu (6 radio items) changes colour live and persists, Quit stops the daemon cleanly. Left click on the icon toggles visibility. Without the applet: daemon keeps running, `pal status` shows `tray waiting: ...`; adding the applet later registers the tray within ≤ 60 s. |
+| 18 | `pal state thinking` | Thinking pose (tilt, eyes up, orbiting dots) regardless of motion; `pal status` says `(forced)`. `pal state auto` returns control. Try every state: idle, perched, dragging, falling, listening, thinking, speaking, sleeping, offline, surprised. |
+| 19 | `pal colour menta` | Colour changes live; `config.toml` now has `colour = "menta"`; restart keeps it. `pal colour pink` → refused, exit code 5. |
+| 20 | `pal hide` / `pal show` / `pal toggle` | Surface disappears / reappears at the same place. |
+| 21 | CPU while idle and visible | `top -p $(pgrep -f 'pal daemon')`: < ~3 % (idle animation renders at 30 fps). Hidden (`pal hide`): ~0 %. |
+| 22 | Stop with Ctrl-C, `kill <pid>` (SIGTERM) and tray Quit | Character disappears, log ends with `pal daemon stopped`, socket file removed, exit code 0. |
+
+## Known limits (M1)
+
+- `pal-overlay` lets the 192 px canvas overflow the output vertically (negative top margin,
+  feet clamped to `[24, height]`), so the Pal can sit on maximised windows' title bars and
+  rest 8 px above the bottom edge. Negative layer-shell margins are not verified on
+  cosmic-comp yet: in checks 2 and 6 (with a maximised window) confirm the feet touch the
+  bottom edge / title bar. If cosmic-comp clamps or rejects them, report it (fallback: anchor
+  the surface BOTTOM instead of TOP near the edges).
+- Dragging across monitors moves the character only on drop (see check 15).
+- No voice: click / `pal talk` only toggles the listening pose.

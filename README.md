@@ -21,7 +21,8 @@ forwards the request to a running Pando instance using Pando's own LLM configura
 
 ## Install / usage
 
-Pre-release (M0): only the daemon skeleton and the CLI exist; no overlay or voice yet.
+Pre-release (M1): the character lives on screen (overlay, perching on COSMIC windows,
+drag & drop, tray); no voice yet. Manual test plan: `docs/m1-checklist.md`.
 
 ```sh
 # Debian/Ubuntu/Pop!_OS build dependencies
@@ -29,7 +30,17 @@ sudo apt install pkg-config libasound2-dev libpipewire-0.3-dev libspa-0.2-dev li
 cargo build --release          # needs SSH access to the pando-assistant repository
 target/release/pal daemon &    # one per session; socket at $XDG_RUNTIME_DIR/pando-pal.sock
 target/release/pal status      # also: talk, toggle, show, hide, doctor
+target/release/pal colour menta   # alamo, coral, menta, cielo, lila, grafito (saved)
+target/release/pal state thinking # debug: force a character state; `pal state auto` undoes it
+PAL_LOG=debug target/release/pal daemon   # verbose logs
 ```
+
+Drag the character with the mouse and drop it on a window's title bar to perch there; it
+follows the window and hides when the window is minimised, on another workspace, covered or
+behind a fullscreen app. Drop it anywhere else and it falls to the bottom of the screen.
+Clicking it toggles the listening pose (voice comes in M2). The tray icon (COSMIC status
+area applet) has Show/Hide, Talk, Colour and Quit. Window tracking needs COSMIC; elsewhere
+Pal stays on the screen edge.
 
 Configuration lives in `~/.config/pando-pal/config.toml` (created with defaults on first
 run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), voice, Pando endpoint

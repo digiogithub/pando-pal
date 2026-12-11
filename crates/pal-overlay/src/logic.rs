@@ -18,9 +18,16 @@ pub(crate) struct Margin {
     pub top: i32,
 }
 
-/// Margins that put the feet at `(x, y)`, clamped so the canvas stays inside the output.
+/// Lowest allowed feet y (output-local px): the feet stay at least this far below the top edge.
+pub(crate) const MIN_FEET_Y: i32 = 24;
+
+/// Margins that put the feet at `(x, y)`.
 ///
-/// `bounds` is the output logical size; `None` (unknown) only clamps to non-negative margins.
+/// Horizontally the canvas stays inside the output. Vertically the *feet* are clamped to
+/// `[MIN_FEET_Y, height]`, so the canvas may overflow the output (negative top margin, or
+/// bottom past the edge): this lets the Pal sit on windows whose top edge is close to the
+/// top of the screen (maximised windows) and rest right on the bottom edge.
+/// `bounds` is the output logical size; `None` (unknown) only applies the lower limits.
 pub(crate) fn margin_for_feet(
     x: f32,
     y: f32,
@@ -32,14 +39,16 @@ pub(crate) fn margin_for_feet(
     let left = (x - feet.0).round() as i32;
     let top = (y - feet.1).round() as i32;
     let size = canvas.round() as i32;
+    let feet_y = feet.1.round() as i32;
+    let min_top = MIN_FEET_Y - feet_y;
     match bounds {
         Some((w, h)) => Margin {
             left: left.clamp(0, (w - size).max(0)),
-            top: top.clamp(0, (h - size).max(0)),
+            top: top.clamp(min_top, (h - feet_y).max(min_top)),
         },
         None => Margin {
             left: left.max(0),
-            top: top.max(0),
+            top: top.max(min_top),
         },
     }
 }
@@ -237,23 +246,43 @@ mod tests {
 
     #[test]
     fn margin_clamps_to_output() {
+        // Feet near the top: canvas overflows upwards, feet kept at MIN_FEET_Y.
         let m = margin_for_feet(10.0, 5.0, FEET, 192.0, Some((1920, 1080)));
-        assert_eq!(m, Margin { left: 0, top: 0 });
+        assert_eq!(
+            m,
+            Margin {
+                left: 0,
+                top: MIN_FEET_Y - 176
+            }
+        );
+        // Perched on a maximised window whose top edge is at y = 40.
+        let m = margin_for_feet(960.0, 40.0, FEET, 192.0, Some((1920, 1080)));
+        assert_eq!(m.top, 40 - 176);
+        // Feet clamped to the bottom edge: canvas overflows downwards.
         let m = margin_for_feet(5000.0, 5000.0, FEET, 192.0, Some((1920, 1080)));
         assert_eq!(
             m,
             Margin {
                 left: 1728,
-                top: 888
+                top: 1080 - 176
             }
         );
+        // Resting 8 px above the bottom edge is exact.
+        let m = margin_for_feet(500.0, 1072.0, FEET, 192.0, Some((1920, 1080)));
+        assert_eq!(m.top, 1072 - 176);
         // Output smaller than the canvas.
         let m = margin_for_feet(500.0, 500.0, FEET, 192.0, Some((100, 100)));
-        assert_eq!(m, Margin { left: 0, top: 0 });
+        assert_eq!(
+            m,
+            Margin {
+                left: 0,
+                top: 100 - 176
+            }
+        );
     }
 
     #[test]
-    fn margin_unknown_bounds_only_non_negative() {
+    fn margin_unknown_bounds_only_lower_limits() {
         let m = margin_for_feet(-50.0, 9000.0, FEET, 192.0, None);
         assert_eq!(m, Margin { left: 0, top: 8824 });
         let m = margin_for_feet(f32::NAN, 200.0, FEET, 192.0, None);

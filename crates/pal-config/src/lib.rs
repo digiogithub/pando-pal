@@ -70,6 +70,25 @@ impl Colour {
     }
 }
 
+/// Error for an unknown colour name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown colour {0:?} (expected alamo|coral|menta|cielo|lila|grafito)")]
+pub struct UnknownColour(pub String);
+
+impl std::str::FromStr for Colour {
+    type Err = UnknownColour;
+
+    /// Case-insensitive config name; `álamo` is accepted too.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let lower = s.trim().to_lowercase();
+        let key = if lower == "álamo" { "alamo" } else { &lower };
+        Colour::ALL
+            .into_iter()
+            .find(|c| c.as_str() == key)
+            .ok_or_else(|| UnknownColour(s.to_owned()))
+    }
+}
+
 /// Which application context is sent to Pando with each request (decision Q5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -162,6 +181,25 @@ impl Config {
         }
     }
 
+    /// Writes the config to `path` atomically (temporary file + rename). Comments in an
+    /// existing file are not preserved.
+    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        let io_err = |source| ConfigError::Io {
+            path: path.to_path_buf(),
+            source,
+        };
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(io_err)?;
+        }
+        let body = format!(
+            "# Pando Pal configuration. Missing fields take their defaults.\n\n{}",
+            self.to_toml()?
+        );
+        let tmp = path.with_extension("toml.tmp");
+        fs::write(&tmp, body).map_err(io_err)?;
+        fs::rename(&tmp, path).map_err(io_err)
+    }
+
     /// Loads the default config file, creating it on first run.
     pub fn load_default() -> Result<(Self, PathBuf), ConfigError> {
         let path = default_path()?;
@@ -242,6 +280,30 @@ mod tests {
             let c = Config::parse(&format!("colour = \"{}\"", col.as_str()), Path::new("x"))?;
             assert_eq!(c.colour, col);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn colour_from_str() {
+        for col in Colour::ALL {
+            assert_eq!(col.as_str().parse::<Colour>(), Ok(col));
+            assert_eq!(col.as_str().to_uppercase().parse::<Colour>(), Ok(col));
+        }
+        assert_eq!(" Álamo ".parse::<Colour>(), Ok(Colour::Alamo));
+        assert!("pink".parse::<Colour>().is_err());
+    }
+
+    #[test]
+    fn save_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("a/config.toml");
+        let c = Config {
+            colour: Colour::Menta,
+            ..Config::default()
+        };
+        c.save(&path)?;
+        assert_eq!(Config::load_or_create(&path)?, c);
+        assert!(!path.with_extension("toml.tmp").exists());
         Ok(())
     }
 

@@ -24,7 +24,7 @@ pub const LOCK_NAME: &str = "pando-pal.lock";
 pub const SOCKET_ENV: &str = "PANDO_PAL_SOCKET";
 
 /// What the client asks the daemon to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
     /// Start talking (or stop, when already listening): the hotkey action.
@@ -35,6 +35,29 @@ pub enum Command {
     Hide,
     /// Report the daemon state.
     Status,
+    /// Debug: force a character state (`auto` returns control to the director).
+    State {
+        name: String,
+    },
+    /// Change the character colour live and persist it to `config.toml`.
+    Colour {
+        name: String,
+    },
+}
+
+impl Command {
+    /// Short name for logs.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Command::Talk => "talk",
+            Command::Toggle => "toggle",
+            Command::Show => "show",
+            Command::Hide => "hide",
+            Command::Status => "status",
+            Command::State { .. } => "state",
+            Command::Colour { .. } => "colour",
+        }
+    }
 }
 
 /// One request line.
@@ -80,8 +103,21 @@ impl Mode {
     }
 }
 
+/// One connected output, as reported by the overlay (logical pixels).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputSummary {
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub scale: f64,
+}
+
 /// Daemon state as reported by `status` (and returned by every successful command).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Fields added after M0 carry `#[serde(default)]` so older/newer peers still decode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub visible: bool,
     pub mode: Mode,
@@ -90,10 +126,31 @@ pub struct State {
     pub uptime_secs: u64,
     pub version: String,
     pub config_path: PathBuf,
+    /// Overlay status: `ok`, or `unavailable: <reason>`.
+    #[serde(default)]
+    pub overlay: String,
+    /// Window tracker status: `running (N windows)`, or `unavailable: <reason>`.
+    #[serde(default)]
+    pub tracker: String,
+    /// Tray status: `registered`, `waiting: <reason>`, `off`.
+    #[serde(default)]
+    pub tray: String,
+    /// Where the character is: `resting DP-1`, `perched <app_id>`, `falling`, ...
+    #[serde(default)]
+    pub motion: String,
+    /// Character state being drawn (`idle`, `perched`, `listening`, ...).
+    #[serde(default)]
+    pub character: String,
+    /// True while `pal state <name>` overrides the director.
+    #[serde(default)]
+    pub forced_state: bool,
+    /// Outputs known to the overlay.
+    #[serde(default)]
+    pub outputs: Vec<OutputSummary>,
 }
 
 /// One response line.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Response {
     pub v: u16,
     pub ok: bool,
@@ -213,6 +270,20 @@ mod tests {
             uptime_secs: 7,
             version: "0.1.0".to_owned(),
             config_path: PathBuf::from("/home/u/.config/pando-pal/config.toml"),
+            overlay: "ok".to_owned(),
+            tracker: "running (3 windows)".to_owned(),
+            tray: "off".to_owned(),
+            motion: "perched org.mozilla.firefox".to_owned(),
+            character: "listening".to_owned(),
+            forced_state: false,
+            outputs: vec![OutputSummary {
+                name: "DP-1".to_owned(),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                scale: 1.25,
+            }],
         }
     }
 
@@ -231,12 +302,45 @@ mod tests {
             Command::Show,
             Command::Hide,
             Command::Status,
+            Command::State {
+                name: "thinking".to_owned(),
+            },
+            Command::Colour {
+                name: "menta".to_owned(),
+            },
         ] {
-            let line = encode(&Request::new(cmd))?;
+            let line = encode(&Request::new(cmd.clone()))?;
             assert!(line.ends_with('\n'));
             assert_eq!(line.matches('\n').count(), 1);
             assert_eq!(decode_request(&line)?, Request::new(cmd));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn argument_commands_wire_format() -> Result<(), ProtoError> {
+        let line = encode(&Request::new(Command::State {
+            name: "auto".to_owned(),
+        }))?;
+        assert_eq!(line, "{\"v\":1,\"cmd\":\"state\",\"name\":\"auto\"}\n");
+        let line = encode(&Request::new(Command::Colour {
+            name: "lila".to_owned(),
+        }))?;
+        assert_eq!(line, "{\"v\":1,\"cmd\":\"colour\",\"name\":\"lila\"}\n");
+        // Missing argument is a malformed request.
+        assert!(decode_request("{\"v\":1,\"cmd\":\"colour\"}").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn m0_state_without_new_fields_still_decodes() -> Result<(), ProtoError> {
+        let line = "{\"v\":1,\"ok\":true,\"state\":{\"visible\":true,\"mode\":\"idle\",\
+                    \"colour\":\"alamo\",\"pid\":1,\"uptime_secs\":2,\"version\":\"0.1.0\",\
+                    \"config_path\":\"/x\"}}";
+        let r = decode_response(line)?;
+        let s = r.state.ok_or(ProtoError::TooLong)?;
+        assert!(s.outputs.is_empty());
+        assert_eq!(s.overlay, "");
         Ok(())
     }
 
