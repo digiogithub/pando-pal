@@ -132,5 +132,31 @@ IPC were verified.
 - No file chooser for the export (a path field, default `~/pando-pal-memory.json`); no
   import yet.
 - Shortcuts cannot be deleted from the window yet (IPC `forget` only removes facts).
-- Saving rewrites `config.toml` (comments are not preserved).
+- Saving keeps comments and formatting of `config.toml` (M4, `toml_edit`); values that change
+  are rewritten in place.
 
+## Install from package (M4)
+
+Build with `scripts/package.sh`. Steps 1–3 need no installation; 4–9 on a test machine or
+user session where installing is acceptable (`sudo apt install ./…deb`, done by José).
+
+| # | Action | Expected |
+|---|---|---|
+| 1 | `dpkg-deb -I target/packages/pando-pal_0.1.0_amd64.deb` | `Package: pando-pal`, `Depends` on libc6, libgcc-s1, libasound2(t64), libpipewire-0.3-0(t64), libxkbcommon0, libwayland-client0; `Recommends: pando-assistant (>= 0.1.0)`. |
+| 2 | `dpkg-deb -c …deb` | `/usr/bin/{pal,pal-settings}`, `/usr/share/applications/{pando-pal,pando-pal-settings}.desktop`, hicolor `pando-pal` icons (32–512 + scalable), `/usr/share/pando-pal/autostart/pando-pal.desktop`, `/usr/lib/systemd/user/pando-pal.service`, `/usr/share/doc/pando-pal/{copyright,THIRD-PARTY.md,THIRD-PARTY-LICENSES.txt}`. No `pando-stt`/`pando-tts`, no models. |
+| 3 | `dpkg-deb -x` into a scratch dir; run `usr/bin/pal --version` and `pal doctor` with `XDG_CONFIG_HOME`/`XDG_DATA_HOME`/`XDG_RUNTIME_DIR`/`PANDO_PAL_SOCKET` in the scratch dir; repeat with `PATH=/nonexistent` | Version `0.1.0 (<git rev>)`. Doctor lists workers found on `PATH`; with no `PATH`: `pando-stt … not found …: install pando-assistant (>= 0.1.0)`. |
+| 4 | Install the `.deb` with pando-assistant installed | Menu has "Pando Pal" and "Pando Pal Settings" with the character icon. "Pando Pal" starts the daemon (character appears); "Pando Pal Settings" opens the window. |
+| 5 | Install without pando-assistant (`apt install --no-install-recommends`) | `pal daemon` runs; `pal status` shows `voice off: … install pando-assistant (>= 0.1.0)`; settings Voice page says the same; `pal ask --silent "qué hora es"` answers. |
+| 6 | `pal autostart enable`, log out and in | `~/.config/autostart/pando-pal.desktop` exists with `Exec=/usr/bin/pal daemon`; Pal starts at login. `pal autostart disable` removes it; next login Pal does not start. Nothing in `/etc/xdg/autostart`. |
+| 7 | Alternative: `systemctl --user enable --now pando-pal.service` (autostart disabled) | Daemon running under systemd (`systemctl --user status pando-pal`); `pal status` works. Disable it again afterwards. |
+| 8 | AppImage: `./pando-pal_0.1.0_x86_64.AppImage` then `./…AppImage status` and `./…AppImage autostart enable` | First starts the daemon; `status` prints the daemon state (not "unexpected argument"); the autostart entry's `Exec` is the AppImage path followed by `daemon`. |
+| 9 | Settings → Save after hand-adding a `# comment` to `config.toml` | The comment is still there; changed values are updated in place. |
+
+### Known limits (packaging)
+
+- x86_64 only; no signing, no release workflow, no apt repository yet.
+- No first-run model download in Pal: models come from pando-assistant's directory.
+- The AppImage bundles only `libxkbcommon`; it relies on the host for audio, Wayland and the
+  voice workers, and needs FUSE 2 (or `APPIMAGE_EXTRACT_AND_RUN=1`).
+- `pal-settings` cannot be launched from the AppImage menu entry (one entry per AppImage);
+  use `…AppImage settings` or the tray.

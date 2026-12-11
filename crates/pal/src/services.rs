@@ -15,6 +15,9 @@ use crate::conversation::Ports;
 /// Environment overrides of the worker binaries.
 pub const STT_ENV: &str = "PANDO_PAL_STT_WORKER";
 pub const TTS_ENV: &str = "PANDO_PAL_TTS_WORKER";
+/// What to do when a voice worker is missing. Pal does not ship them (GPL-3 / closed
+/// components stay in pando-assistant; docs/adr/0002-packaging.md).
+pub const WORKERS_HINT: &str = "install pando-assistant (>= 0.1.0)";
 
 /// `~/.local/share/pando-pal` (honours `$XDG_DATA_HOME`).
 pub fn data_dir() -> Option<PathBuf> {
@@ -45,8 +48,9 @@ pub fn worker_path(configured: Option<&Path>, name: &str, env: &str) -> Result<P
             Err(format!("{name}: configured path {} not found", p.display()))
         };
     }
-    pal_voice::locate_worker(name, env)
-        .ok_or_else(|| format!("{name} not found (config, ${env}, next to pal, PATH)"))
+    pal_voice::locate_worker(name, env).ok_or_else(|| {
+        format!("{name} not found (config, ${env}, next to pal, PATH): {WORKERS_HINT}")
+    })
 }
 
 /// Models dir: config → ours (`~/.local/share/pando-pal/models`) → pando-assistant's when

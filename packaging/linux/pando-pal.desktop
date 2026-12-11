@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Pando Pal
+Comment=Animated desktop companion for Pando that talks with you
+Comment[es]=Compañero animado de escritorio para Pando que habla contigo
+Exec=pal daemon
+Icon=pando-pal
+Terminal=false
+Categories=Utility;
+Keywords=pando;voice;assistant;companion;
+StartupNotify=false

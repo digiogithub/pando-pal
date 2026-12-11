@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to Pando Pal. Format: [Keep a Changelog](https://keepachangelog.com/);
+versions follow semantic versioning.
+
+## [0.1.0] — unreleased
+
+First version: an animated companion on the COSMIC desktop that talks with you.
+
+### Added
+
+- **M0 — foundations.** Rust workspace (ADR 0001), `pal daemon` with a single-instance lock
+  and a versioned JSON IPC over a Unix socket, `pal status|show|hide|toggle|doctor`; reuse
+  of the pando-assistant crates (`voice-proto`, `audio`, `speech`, `models`, `pando-client`,
+  `decide`) pinned to one git revision; spikes for COSMIC toplevel geometry and the overlay.
+- **M1 — character on screen.** `pal-character` (parametric blob with eyes, states, springs,
+  tiny-skia render, SVG export), `pal-overlay` (layer-shell surface with input region),
+  `pal-tracker` (COSMIC toplevel tracking, perching on title bars, hiding with minimised /
+  covered / fullscreen windows), drag & drop and falling, six colours (`pal colour`), tray
+  icon (Show/Hide, Talk, Colour, Quit).
+- **M2 — voice and Pando.** Voice loop with the `pando-stt` / `pando-tts` workers (click or
+  `pal talk` to speak, barge-in by clicking), energy VAD, sentence-by-sentence speech of
+  Pando's streamed answers, offline notice, latencies in `pal status`; `pal ask`, `pal say`.
+- **M3 — fast memory and settings.** SQLite fast memory with built-in intents ("qué hora es",
+  "abre Firefox", "escóndete"), explicit learning ("recuerda que …"), `pal memory`; System One
+  fast path for ambiguous commands (fail-closed); `pal-settings` window (libcosmic) with
+  Appearance, Voice, Pando, Context, Memory, Hotkey and About pages; `pal reload-config`.
+- **M4 — packaging.** `.deb` and AppImage built by `scripts/package.sh` (cargo-packager,
+  ADR 0002) with menu entries, icons generated from the character, a per-user autostart
+  (`pal autostart enable|disable|status`), an optional systemd user unit, MIT licence and
+  generated third-party notices with a licence gate. The `.deb` recommends
+  `pando-assistant (>= 0.1.0)` for the voice workers instead of bundling them.
+
+### Changed (M4)
+
+- `pal --version` (and `pal doctor`) show the git revision.
+- Missing voice workers are reported with the hint "install pando-assistant (>= 0.1.0)" in
+  `pal status`, `pal doctor` and the settings Voice page.
+- Saving the configuration (settings window, `pal colour`) keeps comments and formatting in
+  `config.toml` (`toml_edit`).

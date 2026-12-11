@@ -4659,6 +4659,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
+ "toml_edit",
 ]
 
 [[package]]
@@ -6721,6 +6722,7 @@ dependencies = [
  "indexmap 2.14.2",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

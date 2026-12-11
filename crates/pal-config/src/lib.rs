@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 /// File name inside the config directory.
 pub const CONFIG_FILE: &str = "config.toml";
 
+/// Comment written at the top of a new config file.
+const HEADER: &str = "# Pando Pal configuration. Missing fields take their defaults.\n# Remove `model` to let Pando pick its own model (slower first answer).\n\n";
+
 /// Errors while locating, reading or writing the configuration.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -296,10 +299,7 @@ impl Config {
                 if let Some(dir) = path.parent() {
                     fs::create_dir_all(dir).map_err(io_err)?;
                 }
-                let body = format!(
-                    "# Pando Pal configuration. Missing fields take their defaults.\n# Remove `model` to let Pando pick its own model (slower first answer).\n\n{}",
-                    cfg.to_toml()?
-                );
+                let body = format!("{HEADER}{}", cfg.to_toml()?);
                 fs::write(path, body).map_err(io_err)?;
                 Ok(cfg)
             }
@@ -307,8 +307,13 @@ impl Config {
         }
     }
 
-    /// Writes the config to `path` atomically (temporary file + rename). Comments in an
-    /// existing file are not preserved.
+    /// Writes the config to `path` atomically (temporary file + rename).
+    ///
+    /// When `path` already holds a TOML document, it is updated in place with `toml_edit`:
+    /// comments, blank lines, key order and the formatting of unchanged values are kept;
+    /// changed values are replaced (keeping the comment on their line), new keys are
+    /// appended and keys that are no longer set are removed. A missing or unparsable file is
+    /// rewritten from scratch.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         let io_err = |source| ConfigError::Io {
             path: path.to_path_buf(),
@@ -317,10 +322,17 @@ impl Config {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir).map_err(io_err)?;
         }
-        let body = format!(
-            "# Pando Pal configuration. Missing fields take their defaults.\n# Remove `model` to let Pando pick its own model (slower first answer).\n\n{}",
-            self.to_toml()?
-        );
+        let fresh = self.to_toml()?;
+        let existing = fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.parse::<toml_edit::DocumentMut>().ok());
+        let body = match (existing, fresh.parse::<toml_edit::DocumentMut>()) {
+            (Some(mut doc), Ok(new)) => {
+                merge_table(doc.as_table_mut(), new.as_table());
+                doc.to_string()
+            }
+            _ => format!("{HEADER}{fresh}"),
+        };
         let tmp = path.with_extension("toml.tmp");
         fs::write(&tmp, body).map_err(io_err)?;
         fs::rename(&tmp, path).map_err(io_err)
@@ -332,6 +344,42 @@ impl Config {
         let cfg = Self::load_or_create(&path)?;
         Ok((cfg, path))
     }
+}
+
+/// Updates `dst` to hold exactly the keys and values of `src`, keeping `dst`'s comments and
+/// formatting wherever the value did not change.
+fn merge_table(dst: &mut toml_edit::Table, src: &toml_edit::Table) {
+    use toml_edit::Item;
+    let stale: Vec<String> = dst
+        .iter()
+        .filter(|(k, _)| !src.contains_key(k))
+        .map(|(k, _)| k.to_owned())
+        .collect();
+    for k in stale {
+        dst.remove(&k);
+    }
+    for (k, new) in src.iter() {
+        match (dst.get_mut(k), new) {
+            (Some(Item::Table(old)), Item::Table(new)) => merge_table(old, new),
+            (Some(Item::Value(old)), Item::Value(new)) => {
+                if bare(old) != bare(new) {
+                    let decor = old.decor().clone();
+                    *old = new.clone();
+                    *old.decor_mut() = decor;
+                }
+            }
+            _ => {
+                dst.insert(k, new.clone());
+            }
+        }
+    }
+}
+
+/// A value's text without surrounding whitespace or comments.
+fn bare(v: &toml_edit::Value) -> String {
+    let mut v = v.clone();
+    v.decor_mut().clear();
+    v.to_string()
 }
 
 /// `~/.config/pando-pal` (XDG), honouring `$XDG_CONFIG_HOME`.
@@ -498,6 +546,40 @@ mod tests {
         c.save(&path)?;
         assert_eq!(Config::load_or_create(&path)?, c);
         assert!(!path.with_extension("toml.tmp").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn save_keeps_comments_and_untouched_formatting() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "# my notes\ncolour = \"coral\" # favourite\n\n# voice tweaks\n[voice]\nend_of_speech_ms = 900 # slow speaker\n",
+        )?;
+        let mut c = Config::load_or_create(&path)?;
+        c.colour = Colour::Menta;
+        c.save(&path)?;
+        let text = std::fs::read_to_string(&path)?;
+        assert!(text.starts_with("# my notes\n"), "{text}");
+        assert!(text.contains("colour = \"menta\" # favourite"), "{text}");
+        assert!(text.contains("# voice tweaks\n[voice]"), "{text}");
+        assert!(
+            text.contains("end_of_speech_ms = 900 # slow speaker"),
+            "{text}"
+        );
+        assert_eq!(Config::load_or_create(&path)?, c);
+        Ok(())
+    }
+
+    #[test]
+    fn save_over_legacy_voice_string() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let c = Config::default();
+        std::fs::write(&path, "voice = \"piper-es_ES-davefx-medium\"\n")?;
+        c.save(&path)?;
+        assert_eq!(Config::load_or_create(&path)?, c);
         Ok(())
     }
 

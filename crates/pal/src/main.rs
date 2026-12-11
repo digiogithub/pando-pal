@@ -1,5 +1,6 @@
 //! `pal`: Pando Pal daemon and its command-line client.
 
+mod autostart;
 mod client;
 mod conversation;
 mod daemon;
@@ -21,10 +22,13 @@ use tracing_subscriber::EnvFilter;
 
 use crate::ipc::Command;
 
+/// `pal --version`: crate version and git revision (see `build.rs`).
+const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("PAL_GIT_REV"), ")");
+
 #[derive(Debug, Parser)]
 #[command(
     name = "pal",
-    version,
+    version = VERSION,
     about = "Pando Pal: a small animated desktop companion for Pando"
 )]
 struct Cli {
@@ -92,6 +96,21 @@ enum Cmd {
         #[command(subcommand)]
         op: MemoryOp,
     },
+    /// Start `pal daemon` at login (per user: ~/.config/autostart/pando-pal.desktop).
+    Autostart {
+        #[command(subcommand)]
+        op: AutostartOp,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AutostartOp {
+    /// Install the autostart entry for this user.
+    Enable,
+    /// Remove the autostart entry.
+    Disable,
+    /// Say whether autostart is enabled.
+    Status,
 }
 
 #[derive(Debug, Subcommand)]
@@ -233,8 +252,23 @@ fn not_implemented(what: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// The AppImage's `AppRun` runs the desktop entry's `Exec` (`pal daemon`) and appends the
+/// user's arguments, so `Pando_Pal.AppImage status` arrives as `pal daemon status`. Inside an
+/// AppImage (`$APPIMAGE` set), drop that injected `daemon` when more arguments follow;
+/// launching the AppImage without arguments still runs the daemon.
+fn appimage_args(mut args: Vec<std::ffi::OsString>, in_appimage: bool) -> Vec<std::ffi::OsString> {
+    if in_appimage && args.len() > 2 && args[1] == "daemon" {
+        args.remove(1);
+    }
+    args
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let args = appimage_args(
+        std::env::args_os().collect(),
+        std::env::var_os("APPIMAGE").is_some(),
+    );
+    let cli = Cli::parse_from(args);
     match cli.cmd {
         Cmd::Daemon => {
             init_logging();
@@ -284,6 +318,61 @@ fn main() -> ExitCode {
             }
         },
         Cmd::ReloadConfig => client_output(Command::ReloadConfig, false),
+        Cmd::Autostart { op } => {
+            let op = match op {
+                AutostartOp::Enable => "enable",
+                AutostartOp::Disable => "disable",
+                AutostartOp::Status => "status",
+            };
+            match autostart::run(op) {
+                Ok(line) => {
+                    println!("{line}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("pal autostart: {e}");
+                    ExitCode::from(1)
+                }
+            }
+        }
         Cmd::Models => not_implemented("models"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::appimage_args;
+    use std::ffi::OsString;
+
+    fn v(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn appimage_drops_injected_daemon() {
+        assert_eq!(
+            appimage_args(v(&["pal", "daemon", "status"]), true),
+            v(&["pal", "status"])
+        );
+        assert_eq!(
+            appimage_args(v(&["pal", "daemon", "daemon"]), true),
+            v(&["pal", "daemon"])
+        );
+        assert_eq!(
+            appimage_args(v(&["pal", "daemon"]), true),
+            v(&["pal", "daemon"])
+        );
+    }
+
+    #[test]
+    fn outside_appimage_args_are_untouched() {
+        let a = v(&["pal", "daemon", "status"]);
+        assert_eq!(appimage_args(a.clone(), false), a);
+    }
+
+    #[test]
+    fn version_has_git_rev() {
+        assert!(super::VERSION.starts_with(env!("CARGO_PKG_VERSION")));
+        assert!(super::VERSION.ends_with(')'));
     }
 }

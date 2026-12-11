@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Pando Pal Settings
+Name[es]=Ajustes de Pando Pal
+Comment=Colour, voice, Pando connection and memory of Pando Pal
+Comment[es]=Color, voz, conexión con Pando y memoria de Pando Pal
+Exec=pal-settings
+Icon=pando-pal
+Terminal=false
+Categories=Settings;
+Keywords=pando;pal;settings;

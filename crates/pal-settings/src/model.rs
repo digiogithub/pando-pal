@@ -217,7 +217,7 @@ pub fn locate_worker(
         };
     }
     WorkerInfo::Missing(format!(
-        "{name} not found (config, environment, next to pal, PATH)"
+        "{name} not found (config, environment, next to pal, PATH): install pando-assistant (>= 0.1.0)"
     ))
 }
 

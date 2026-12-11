@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Pando Pal
+Comment=Start the Pando Pal companion when you log in
+Comment[es]=Inicia el compañero Pando Pal al entrar en la sesión
+Exec=pal daemon
+Icon=pando-pal
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

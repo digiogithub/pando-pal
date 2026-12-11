@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="27.08 55.04 136.96 136.96" width="512" height="512">
+  <defs>
+    <radialGradient id="pal-shadow"><stop offset="0" stop-color="#000" stop-opacity="0.220"/><stop offset="0.55" stop-color="#000" stop-opacity="0.154"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient>
+    <radialGradient id="pal-gloss"><stop offset="0" stop-color="#f4f1e8" stop-opacity="0.850"/><stop offset="0.5" stop-color="#f4f1e8" stop-opacity="0.638"/><stop offset="1" stop-color="#f4f1e8" stop-opacity="0"/></radialGradient>
+    <linearGradient id="pal-shade" gradientUnits="userSpaceOnUse" x1="0" y1="-8.98" x2="0" y2="50.00"><stop offset="0" stop-color="#c68a17" stop-opacity="0"/><stop offset="0.6" stop-color="#c68a17" stop-opacity="0.495"/><stop offset="1" stop-color="#c68a17" stop-opacity="0.900"/></linearGradient>
+  </defs>
+  <ellipse id="shadow" cx="96.00" cy="175.00" rx="47.60" ry="5.50" fill="url(#pal-shadow)"/>
+  <g id="pal" transform="matrix(0.9929 0.0000 0.0000 1.0177 96.000 125.116)">
+    <g id="aura"></g>
+    <path id="body" d="M57.45 1.35C57.65 15.36 52.02 29.71 41.25 38.83C30.48 47.95 15.40 50.04 0.00 50.00C-15.40 49.96 -29.96 47.74 -40.90 38.62C-51.84 29.50 -58.54 15.25 -58.33 1.35C-58.12 -12.55 -50.71 -26.21 -39.78 -35.52C-28.84 -44.83 -15.00 -48.23 0.00 -48.30C15.00 -48.37 29.43 -45.20 40.20 -35.89C50.97 -26.58 57.26 -12.66 57.45 1.35Z" fill="#e9b949" stroke="#c68a17" stroke-opacity="0.45" stroke-width="1.4"/>
+    <path id="shade" d="M57.45 1.35C57.65 15.36 52.02 29.71 41.25 38.83C30.48 47.95 15.40 50.04 0.00 50.00C-15.40 49.96 -29.96 47.74 -40.90 38.62C-51.84 29.50 -58.54 15.25 -58.33 1.35C-58.12 -12.55 -50.71 -26.21 -39.78 -35.52C-28.84 -44.83 -15.00 -48.23 0.00 -48.30C15.00 -48.37 29.43 -45.20 40.20 -35.89C50.97 -26.58 57.26 -12.66 57.45 1.35Z" fill="url(#pal-shade)"/>
+    <ellipse id="highlight" cx="-23.52" cy="-26.00" rx="15.00" ry="8.50" transform="rotate(-35.0 -23.52 -26.00)" fill="url(#pal-gloss)"/>
+    <g id="eyes">
+      <g id="eye-l"><ellipse class="sclera" cx="-19.00" cy="-4.00" rx="9.50" ry="12.00" fill="#fffdf7"/><circle class="pupil" cx="-19.00" cy="-4.00" r="5.70" fill="#0f2a20"/><circle class="glint" cx="-21.00" cy="-6.28" r="1.82" fill="#fffdf7" fill-opacity="0.95"/><path class="lid" d="" fill="#e9b949"/><path class="cheek" d="M-8.24 7.21L-8.40 7.21L-8.89 7.21L-9.68 7.18L-10.76 7.01L-12.08 6.84L-13.62 7.66L-15.32 8.65L-17.13 9.26L-19.00 9.46L-20.87 9.26L-22.68 8.65L-24.38 7.66L-25.92 6.84L-27.24 7.01L-28.32 7.18L-29.11 7.21L-29.60 7.21L-29.76 7.21L-29.60 7.21L-29.11 7.21L-28.32 7.18L-27.24 7.01L-25.92 6.84L-24.38 6.67L-22.68 6.53L-20.87 6.45L-19.00 6.42L-17.13 6.45L-15.32 6.53L-13.62 6.67L-12.08 6.84L-10.76 7.01L-9.68 7.18L-8.89 7.21L-8.40 7.21Z" fill="#e9b949"/></g>
+      <g id="eye-r"><ellipse class="sclera" cx="19.00" cy="-4.00" rx="9.50" ry="12.00" fill="#fffdf7"/><circle class="pupil" cx="19.00" cy="-4.00" r="5.70" fill="#0f2a20"/><circle class="glint" cx="17.00" cy="-6.28" r="1.82" fill="#fffdf7" fill-opacity="0.95"/><path class="lid" d="" fill="#e9b949"/><path class="cheek" d="M29.76 7.21L29.60 7.21L29.11 7.21L28.32 7.18L27.24 7.01L25.92 6.84L24.38 7.66L22.68 8.65L20.87 9.26L19.00 9.46L17.13 9.26L15.32 8.65L13.62 7.66L12.08 6.84L10.76 7.01L9.68 7.18L8.89 7.21L8.40 7.21L8.24 7.21L8.40 7.21L8.89 7.21L9.68 7.18L10.76 7.01L12.08 6.84L13.62 6.67L15.32 6.53L17.13 6.45L19.00 6.42L20.87 6.45L22.68 6.53L24.38 6.67L25.92 6.84L27.24 7.01L28.32 7.18L29.11 7.21L29.60 7.21Z" fill="#e9b949"/></g>
+    </g>
+    <path id="mouth" d="" visibility="hidden"/>
+  </g>
+</svg>

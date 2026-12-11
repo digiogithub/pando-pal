@@ -9,6 +9,7 @@ use crate::ipc::{self, Command};
 
 pub fn run() -> Result<()> {
     let (config, config_path) = Config::load_default().context("loading config")?;
+    println!("pal           {}", crate::VERSION);
     println!("config        {}", config_path.display());
     println!("colour        {}", config.colour.as_str());
     println!("voice         {}", config.voice.voice);
@@ -28,6 +29,10 @@ pub fn run() -> Result<()> {
             Ok(p) => println!("{name:<13} {}", p.display()),
             Err(e) => println!("{name:<13} missing: {e}"),
         }
+    }
+    match crate::autostart::user_entry() {
+        Some(p) if p.is_file() => println!("autostart     enabled ({})", p.display()),
+        _ => println!("autostart     disabled (`pal autostart enable`)"),
     }
     println!("hotkey        {}", config.hotkey_help);
 

@@ -16,6 +16,8 @@ directories.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+# Comment-preserving `Config::save` (already in the dependency tree via libcosmic).
+toml_edit = "0.25"
 
 [dev-dependencies]
 tempfile.workspace = true

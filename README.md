@@ -8,8 +8,9 @@ forwards the request to a running Pando instance using Pando's own LLM configura
 
 > **Status:** 2026-12-11 — proposal accepted (`docs/proposal.md`, `docs/adr/0001-stack.md`).
 > Stack: Rust (layer-shell overlay with smithay-client-toolkit + tiny-skia, voice workers
-> and Pando client reused from pando-assistant). Milestone M0 (spikes + daemon skeleton)
-> done; M1 (character on screen) and M2/M3 (voice loop, Pando, fast memory) implemented.
+> and Pando client reused from pando-assistant). Milestones M0–M3 (daemon, character on
+> screen, voice loop, Pando, fast memory, settings) implemented; M4 (packaging: `.deb` +
+> AppImage) done. Changes: `CHANGELOG.md`.
 
 ## Goals
 
@@ -19,7 +20,67 @@ forwards the request to a running Pando instance using Pando's own LLM configura
 - Tray icon to show/hide the companion; simple settings window (colour, voice, hotkey, Pando endpoint).
 - Small fast memory of user habits and phrases, resolved before reaching the LLM.
 
-## Install / usage
+## Install
+
+Linux x86_64 on Wayland (COSMIC recommended). Packages are built locally with
+`scripts/package.sh` into `target/packages/` (see "Building packages"); nothing is published
+yet.
+
+**.deb (Debian/Ubuntu/Pop!_OS):**
+
+```sh
+sudo apt install ./pando-pal_0.1.0_amd64.deb   # also pulls the recommended pando-assistant if apt can find it
+```
+
+It installs `pal` and `pal-settings` in `/usr/bin`, menu entries "Pando Pal" (starts the
+companion) and "Pando Pal Settings", icons, a per-user autostart template and an optional
+systemd user unit. Voice needs **pando-assistant (>= 0.1.0)**, which provides the
+`pando-stt` / `pando-tts` workers and downloads the voice models; Pal does not bundle them
+(licences, see `docs/adr/0002-packaging.md`). Without it Pal works by text (`pal ask`) and the
+character, with voice off.
+
+**AppImage:**
+
+```sh
+chmod +x pando-pal_0.1.0_x86_64.AppImage
+./pando-pal_0.1.0_x86_64.AppImage                 # starts the companion (pal daemon)
+./pando-pal_0.1.0_x86_64.AppImage status          # any other pal command works the same way
+./pando-pal_0.1.0_x86_64.AppImage autostart enable
+```
+
+It needs FUSE 2 (`libfuse2`); without it run it with `APPIMAGE_EXTRACT_AND_RUN=1`. Voice
+workers still come from an installed pando-assistant.
+
+**Flatpak is not supported:** COSMIC hides the window-tracking and layer-shell protocols from
+sandboxed apps, so Pal could neither float over the desktop nor perch on windows.
+
+### First run
+
+1. Start it: the "Pando Pal" menu entry, or `pal daemon &` (one per session). The config is
+   created at `~/.config/pando-pal/config.toml`.
+2. `pal doctor` checks everything: workers, models, Pando, audio, autostart.
+3. Start at login (per user): `pal autostart enable` (writes
+   `~/.config/autostart/pando-pal.desktop`; `pal autostart disable` removes it). Alternative
+   with systemd: `systemctl --user enable --now pando-pal.service` (use one or the other).
+4. Talk hotkey: COSMIC Settings > Keyboard > Custom shortcuts > add a shortcut whose command
+   is `pal talk` (e.g. Super+Space). Clicking the character works too.
+5. Settings: "Pando Pal Settings" in the menu, `pal settings`, or the tray's "Settings…".
+
+### Troubleshooting
+
+- **No tray icon:** COSMIC shows tray icons through the "Status area" panel applet; add it in
+  COSMIC Settings > Desktop > Panel > Configure panel applets. Pal keeps retrying until a tray host appears.
+- **No voice** (`pal status` says `voice off: pando-stt not found … install pando-assistant`):
+  install pando-assistant (>= 0.1.0), or point `[voice] stt_worker` / `tts_worker` in the
+  config at the binaries; then restart `pal daemon`. If it says a model is missing, open
+  pando-assistant once to download its models (Pal reuses
+  `~/.local/share/pando-assistant/models`), or set `[voice] models_dir`.
+- **Pando not found:** start Pando, or set `pando_endpoint` in the config / settings.
+- **The character does not follow windows:** window tracking needs COSMIC; elsewhere Pal
+  stays on the screen edge.
+- **Verbose logs:** `PAL_LOG=debug pal daemon`.
+
+## Usage
 
 Pre-release (M2): the character lives on screen (overlay, perching on COSMIC windows,
 drag & drop, tray) and talks: click it (or `pal talk`) to speak, click again or pause to
@@ -31,6 +92,8 @@ Voice needs the `pando-stt` / `pando-tts` worker binaries from pando-assistant (
 `[voice]` in the config, `$PANDO_PAL_STT_WORKER` / `$PANDO_PAL_TTS_WORKER`, next to `pal`,
 or `PATH`) and the models in `~/.local/share/pando-pal/models` (if missing,
 `~/.local/share/pando-assistant/models` is used read-only). `pal doctor` shows what it found.
+
+From source:
 
 ```sh
 # Debian/Ubuntu/Pop!_OS build dependencies
@@ -74,3 +137,22 @@ title toggle, excluded apps), Memory (facts, aliases, shortcuts; delete facts; e
 pause learning), Hotkey (how to bind `pal talk`) and About. Save writes `config.toml` and
 asks the daemon to reload it: colour, context and pause learning apply at once; voice,
 Pando and memory on/off apply after restarting `pal daemon` (the window says so).
+
+## Building packages
+
+```sh
+scripts/package.sh                    # release build + .deb + AppImage into target/packages/
+scripts/package.sh --no-build --formats deb
+```
+
+Needs `~/.cargo/bin/cargo-packager` (0.11), `dpkg-deb`, `python3`, `strip`/`nm`. cargo-packager
+downloads `linuxdeploy` into `~/.cache/.cargo-packager` the first time it builds an AppImage.
+The script refuses to package if a voice engine got linked into `pal` or if a dependency's
+licence is not on the allow-list, and writes the third-party notices shipped in
+`/usr/share/doc/pando-pal/`. Icons: `cargo run -p pal-character --example export_icon --
+assets/icons`. Details: `docs/adr/0002-packaging.md`.
+
+## Licence
+
+MIT (`LICENSE`). Third-party crates: `/usr/share/doc/pando-pal/THIRD-PARTY.md` in the
+packages (generated by `scripts/third_party.py`).
