@@ -1,0 +1,38 @@
+[package]
+name = "pal"
+description = "Pando Pal daemon and CLI: a small animated desktop companion for Pando."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "pal"
+path = "src/main.rs"
+
+[dependencies]
+pal-config.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+directories.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+# pando-assistant crates (S3 reuse spike); see docs/spikes/S3-reuse-build.md.
+voice-proto.workspace = true
+speech.workspace = true
+models.workspace = true
+pando-client.workspace = true
+decide.workspace = true
+audio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

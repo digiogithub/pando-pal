@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+authors = ["Pando Pal contributors"]
+
+[workspace.dependencies]
+pal-config = { path = "crates/pal-config" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal", "fs"] }
+toml = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
+
+# pando-assistant crates (ADR 0001): git dependency pinned to one rev. Bump all together.
+# The workers pando-stt / pando-tts are never dependencies of pal (ADR 0007 there).
+voice-proto = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+speech = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+models = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9", default-features = false }
+pando-client = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9", default-features = false }
+decide = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+audio = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "warn"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+[profile.dev.package."*"]
+opt-level = 1
+debug = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+strip = "debuginfo"

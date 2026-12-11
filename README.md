@@ -21,4 +21,17 @@ forwards the request to a running Pando instance using Pando's own LLM configura
 
 ## Install / usage
 
-TBD once the stack is decided.
+Pre-release (M0): only the daemon skeleton and the CLI exist; no overlay or voice yet.
+
+```sh
+# Debian/Ubuntu/Pop!_OS build dependencies
+sudo apt install pkg-config libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev
+cargo build --release          # needs SSH access to the pando-assistant repository
+target/release/pal daemon &    # one per session; socket at $XDG_RUNTIME_DIR/pando-pal.sock
+target/release/pal status      # also: talk, toggle, show, hide, doctor
+```
+
+Configuration lives in `~/.config/pando-pal/config.toml` (created with defaults on first
+run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), voice, Pando endpoint
+override, model, and the app context sent to Pando. Bind the talk hotkey in COSMIC Settings >
+Keyboard > Custom shortcuts to `pal talk`.

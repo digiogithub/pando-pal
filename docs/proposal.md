@@ -192,10 +192,13 @@ if hand-authored animation is ever wanted.
   Position = margins, updated with `set_margin` + commit (cheap, every frame if needed).
 - **Click-through**: `wl_surface.set_input_region` = the body's bounding ellipse (updated
   when the shape changes significantly); everything else passes to the windows below.
-- **Drag**: on press over the body, create a temporary full-output transparent layer
-  surface (the "drag canvas") that receives all pointer events, so fast drags never lose
-  the pointer; the Pal follows the cursor with spring lag and stretches. On release the
-  canvas is destroyed and the drop target is resolved.
+- **Drag**: Wayland's implicit pointer grab keeps pointer focus on the Pal surface while
+  the button is held, with surface-local coordinates outside its bounds, so the drag is
+  computed as `margin + local` and applied with one margin commit per frame (spike S2,
+  2026-12-11). A full-output "drag canvas" surface is kept only as plan B (it would not
+  receive events during the grab); plan C is click-to-pick / click-to-drop. The Pal follows
+  the cursor with spring lag and stretches; on release the drop target is resolved.
+  Moving to another monitor requires recreating the surface on that `wl_output`.
 - **Drop resolution**: candidate windows = visible toplevels on the current workspace;
   pick the one whose top edge segment is within ~24 px of the drop point (topmost =
   activated first, then most recently activated); otherwise fall with gravity to the

@@ -1,0 +1,28 @@
+# Sluice repository configuration for Pando Pal.
+#
+# Gates mirror AGENTS.md "Commands". The Rust toolchain lives in ~/.cargo/bin, which may
+# be missing from PATH in agent shells. spikes/ are excluded from the workspace.
+version = 1
+
+[defaults]
+agent_hook_policy = "fail-fast"
+human_hook_policy = "wait"
+tail_lines = 60
+
+[gates.fmt]
+cmd = "PATH=$HOME/.cargo/bin:$PATH cargo fmt --all --check"
+weight = 1
+timeout = "5m"
+key_inputs = ["sh -c 'PATH=$HOME/.cargo/bin:$PATH rustc --version'"]
+
+[gates.clippy]
+cmd = "PATH=$HOME/.cargo/bin:$PATH cargo clippy --workspace --all-targets -- -D warnings"
+weight = 4
+timeout = "30m"
+key_inputs = ["sh -c 'PATH=$HOME/.cargo/bin:$PATH rustc --version'"]
+
+[gates.test]
+cmd = "PATH=$HOME/.cargo/bin:$PATH cargo test --workspace"
+weight = "auto"
+timeout = "30m"
+key_inputs = ["sh -c 'PATH=$HOME/.cargo/bin:$PATH rustc --version'"]

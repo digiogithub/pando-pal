@@ -1,0 +1,14 @@
+[package]
+name = "overlay-drag"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+smithay-client-toolkit = { version = "0.20", default-features = false, features = ["calloop"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+[profile.release]
+debug = 1
