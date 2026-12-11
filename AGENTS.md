@@ -55,6 +55,12 @@ Rules for AI agents working in this repository.
 - Dependency rule: `pal-character`, `pal-overlay`, `pal-tracker` never depend on each other;
   only `pal` depends on all three.
 - `crates/pal-config/` — `config.toml` schema with defaults, load/create.
+- `crates/pal-voice/` — voice supervisor: `pando-stt`/`pando-tts` worker processes over
+  voice-proto, mic capture/playback (`audio`), energy VAD, fake worker for tests.
+- `crates/pal-pando/` — Pando conversation: discovery, chat SSE, sentence streaming, cancel,
+  voice prompt builder.
+- `crates/pal-memory/` — fast memory (SQLite), normaliser, intent matcher, built-ins,
+  explicit learning, desktop-entry lookup (never executes anything).
 - `docs/spikes/` — spike reports (S3 = reuse/build of pando-assistant crates).
 - `docs/m1-design.md` (M1 contracts), `docs/m1-checklist.md` (manual visual checklist).
 

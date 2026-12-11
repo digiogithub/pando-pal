@@ -1,0 +1,136 @@
+# M2/M3 design — voice loop, Pando conversation, fast memory
+
+Status: working design (2026-12-11). Scope: `docs/proposal.md` §3.4–3.6. Settings window
+(libcosmic) and first-run model download UI stay for later.
+
+## Worker binaries (A2 alternative)
+
+Building `pando-stt` needs static libc++ 21 (not installed; pending José). Alternative found:
+pando-assistant release **v0.1.0** (2026-10-24, `digiogithub/pando-desktop-assistant`) ships
+`/usr/bin/pando-stt` and `/usr/bin/pando-tts` in `pando-assistant_0.1.0_amd64.deb` (SHA-256
+verified against `SHA256SUMS`). `voice-proto` has no changes between v0.1.0 and 282797c and
+`PROTOCOL_VERSION` is 2 in both, so those binaries speak our protocol. For development they
+are extracted (not installed) with `dpkg-deb -x`. Models already exist in
+`~/.local/share/pando-assistant/models` (whistle, silero-vad-v5, piper es_ES/es_MX).
+
+Worker lookup order in `pal`: config `voice.stt_worker` / `voice.tts_worker` paths →
+`PANDO_PAL_STT_WORKER` / `PANDO_PAL_TTS_WORKER` env → next to the `pal` executable → `PATH`.
+Models dir: config `voice.models_dir` → `~/.local/share/pando-pal/models` → (dev fallback)
+`~/.local/share/pando-assistant/models` read-only.
+
+## Crates
+
+```
+crates/pal-voice   voice supervisor: worker processes (voice-proto), capture → STT, TTS → playback
+crates/pal-memory  SQLite fast memory, normaliser, intent matcher, built-in intents, learning
+crates/pal-pando   Pando conversation: discovery, chat SSE stream, prompt builder, cancel
+crates/pal         conversation controller wiring the three + character states
+```
+
+The three library crates do not depend on each other.
+
+### `pal-voice`
+
+```rust
+pub struct VoiceConfig { stt_worker: PathBuf, tts_worker: PathBuf, models_dir: PathBuf,
+                         voice: String /* e.g. "piper-es_ES-davefx-medium" */, language: String }
+pub fn spawn(cfg) -> Result<(VoiceHandle, tokio::sync::mpsc::Receiver<VoiceEvent>)>;
+impl VoiceHandle {
+    async fn start_listening(&self);   // open mic, stream 16 kHz f32 to STT
+    async fn stop_listening(&self);    // flush → Final transcript
+    async fn speak(&self, text: String, utterance: u64);   // queued sentence
+    async fn stop_speaking(&self);     // barge-in: flush queue + stop playback
+}
+pub enum VoiceEvent { Ready, WorkerDown { role, reason }, Partial(String), Final(String),
+                      EndOfSpeech /* VAD silence ≥ ~600 ms while listening */,
+                      MicLevel(f32), SpeechLevel(f32), SpeakingStarted(u64), SpeakingFinished(u64),
+                      Error(String) }
+```
+
+Supervisor restarts crashed workers (backoff), refuses protocol mismatch. A **fake worker**
+binary (`pal-voice/src/bin/fake-worker.rs`, speaks voice-proto: echoes canned transcripts,
+emits sine-wave PCM for TTS) drives the integration tests.
+
+### `pal-pando`
+
+```rust
+pub struct PandoConfig { endpoint: Option<Url>, model: Option<String> }
+pub struct Conversation;  // connect(cfg) -> Result<Self>; session id persisted in data dir
+impl Conversation {
+    async fn ask(&self, req: Ask) -> Result<tokio::sync::mpsc::Receiver<ReplyEvent>>;
+    async fn cancel(&self);   async fn reset(&self);   // new session
+}
+pub struct Ask { text: String, context: Option<AppContext>, facts: Vec<String> }
+pub struct AppContext { app_id: String, title: Option<String> }
+pub enum ReplyEvent { Delta(String), Sentence(String) /* via speech segmenter */,
+                      NeedsApproval(String), Question(String), Done, Error(String) }
+pub fn build_prompt(&Ask) -> String;   // voice persona prefix + facts + context + text (Q6)
+```
+
+Title is included only if config `context.send_title` and app_id not in `exclude_apps` (Q5).
+
+### `pal-memory`
+
+```rust
+pub struct Memory;   // open(path) / open_with(path, MemoryOptions) / open_in_memory(opts)
+                     // rusqlite bundled; migrations via user_version; Send, not Sync (wrap in a Mutex)
+pub struct MemoryOptions { lang: Lang /* numbers */, log_utterances: bool, retention_days: u32 /* 30 */,
+                           thresholds: Thresholds { high: 0.85, low: 0.6 } /* clamped to floors 0.75/0.5 */ }
+impl Memory {
+    fn resolve(&self, utterance: &str) -> Resolution;           // ≤ 30 ms, local only, no I/O
+    fn set_known_apps(&mut self, names);                        // optional: unknown LaunchApp → Unsure
+    fn remember_fact(&mut self, text) -> Result<Fact>;          // "me llamo X" → kind Name (single)
+    fn forget(&mut self, text) -> Result<ForgetOutcome>;        // Removed | Ambiguous (nothing removed) | NotFound
+    fn add_alias(&mut self, from, to) -> Result<Fact>;
+    fn add_shortcut(&mut self, phrase, ShortcutAction) -> Result<Shortcut>;  // refuses built-in phrases
+    fn apply_learning(&mut self, &Intent) -> Result<bool>;      // RememberFact/ForgetFact/Alias/Shortcut
+    fn relevant_facts(&self, utterance: &str, k: usize) -> Vec<String>;  // + relevant_fact_records_at, touch_fact
+    fn log_utterance(&mut self, utterance, &Resolution) -> Result<()>;   // counts shortcut uses
+    fn suggest_shortcuts(&self, min_count: u32) -> Result<Vec<ShortcutSuggestion>>;
+    fn list_facts / list_shortcuts / add_fact / update_fact / delete_fact /
+       set_shortcut_enabled / update_shortcut_action / delete_shortcut /
+       export_json / import_json / clear(ClearScope);
+}
+pub enum Resolution { Intent { intent: Intent, confidence: f32 }, Unsure { best: Intent, confidence: f32 }, None }
+pub enum Intent { Show, Hide, Sleep, SetColour(String), StopTalking, Repeat, Mute(bool), Time,
+                  RememberFact(String), ForgetFact(String), Alias{from,to},
+                  Shortcut{phrase, action: ShortcutAction}, LaunchApp(String), NewConversation,
+                  CannedPrompt(String) }
+pub enum ShortcutAction { CannedPrompt(String), LaunchApp(String), Builtin(Box<Intent>) }
+pub fn find_desktop_entry(name) -> Option<DesktopEntry { id, name, exec, path }>;  // XDG dirs, parse only
+```
+
+`SetColour` carries the palette name (`alamo|coral|menta|cielo|lila|grafito`, with es/en
+synonyms) or, for "ponte de color X" with an unknown X, the spoken words. Slot values
+(facts, apps, alias targets) keep the user's original spelling. Fuzzy template matches
+(STT typos in the command word) and question-shaped utterances never exceed `Unsure`.
+`LaunchApp` only carries a name: `pal` resolves it with `find_desktop_entry` and launches
+`gtk-launch <id>` as argv, never via a shell.
+
+Spanish first, English second. No shell commands (Q8). `Unsure` may be refined by System One
+(`decide`) in `pal`; fail-closed → send to Pando.
+
+## Conversation controller (in `pal`)
+
+Click / `pal talk`: Idle → Listening (voice.start_listening, character Listening with mic
+level) → Final transcript (on second click or EndOfSpeech) → memory.resolve → local intent
+(execute, short spoken confirmation) or Pando ask (character Thinking until the first
+sentence) → TTS per sentence (character Speaking with speech level) → Idle. Click while
+Thinking/Speaking = barge-in: stop_speaking + cancel. Offline Pando → character Offline,
+local intents still work.
+
+## Implementation notes (2026-12-11, crate code is authoritative)
+
+- `pal-voice`: workers start eagerly at `spawn` (models warm before the first click); models
+  are passed by message (`LoadStt{model_path}`, `LoadTts{model_dir, voice}`); listening sends
+  `StreamChunk` every 750 ms and `StreamStop` on stop; `EndOfSpeech` comes from our own energy
+  VAD (workers only report speech start/end in hands-free mode); `WorkerDown{fatal}` for
+  version mismatch / wrong role / model load errors (no restart). Measured with the v0.1.0
+  workers: ready ≈ 400 ms, first TTS audio 64–71 ms after `speak()`, `Final` 4–30 ms after stop.
+- `pal-pando`: `PandoConfig::new(session_file)`; `connect` never fails for an offline Pando and
+  reports `PandoStatus::{Connecting, Online, Offline, Unauthorized, TooOld}`; extra
+  `ReplyEvent::Offline`; every reply ends with exactly one of `Done`/`Error`/`Offline`; `cancel`
+  drops the stream **and** calls `POST /sessions/{id}/cancel` (Pando keeps runs alive on
+  disconnect), the next ask waits for the run to stop. Measured: first delta **6.2 s** on the
+  local Pando — too slow for voice; asked claude@pando (agentd #3622) about a per-request fast
+  path (no context enricher / auto-router).

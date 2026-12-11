@@ -1,0 +1,23 @@
+[package]
+name = "pal-memory"
+description = "Pando Pal fast memory: SQLite store, normaliser, local intent matcher, built-in intents and explicit learning."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# Spanish/English number normaliser (pando-assistant, pinned rev in the workspace).
+speech.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

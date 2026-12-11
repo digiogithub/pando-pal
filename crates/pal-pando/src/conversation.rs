@@ -1,0 +1,572 @@
+//! [`Conversation`]: Pal's one persistent Pando chat session.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use pando_client::chat::{PermissionRequest, QuestionRequest};
+use pando_client::connection::Snapshot;
+use pando_client::{
+    ChatEvent, ChatStream, ConnectionOptions, ConnectionService, ConnectionState, Discovery,
+    PandoClient,
+};
+use tokio::sync::{mpsc, watch};
+
+use crate::prompt::{Ask, build_prompt};
+use crate::segment::SentenceStream;
+use crate::session::SessionStore;
+
+/// Capacity of the reply channel (deltas are small; the consumer is the conversation loop).
+const REPLY_CHANNEL: usize = 256;
+/// Longest wait for the server-side cancel call.
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest wait, before the next ask, for a cancelled run to stop on the server.
+const IDLE_WAIT: Duration = Duration::from_secs(3);
+/// Poll period of that wait.
+const IDLE_POLL: Duration = Duration::from_millis(100);
+
+/// How Pal reaches Pando.
+#[derive(Debug, Clone)]
+pub struct PandoConfig {
+    /// Fixed endpoint (settings override), e.g. `https://localhost:42555`. `None` = discovery
+    /// through Pando's instance registry.
+    pub endpoint: Option<String>,
+    /// Model id passed to Pando per request. `None` (default) = Pando decides.
+    pub model: Option<String>,
+    /// File holding the persistent session id (in Pal's data dir).
+    pub session_file: PathBuf,
+    /// Pando's local CA. `None` = `~/.config/pando/tls/ca.crt`.
+    pub ca_path: Option<PathBuf>,
+    /// Instance registry. `None` = `/tmp/pando-instances`.
+    pub registry_dir: Option<PathBuf>,
+    /// How long [`Conversation::connect`] and [`Conversation::ask`] wait for a connection.
+    pub connect_wait: Duration,
+    /// Title given to the sessions Pal creates (best effort). `None` keeps Pando's.
+    pub session_title: Option<String>,
+}
+
+impl PandoConfig {
+    /// Defaults with the session id stored in `session_file`.
+    pub fn new(session_file: impl Into<PathBuf>) -> Self {
+        Self {
+            endpoint: None,
+            model: None,
+            session_file: session_file.into(),
+            ca_path: None,
+            registry_dir: None,
+            connect_wait: Duration::from_secs(3),
+            session_title: Some("Pando Pal".to_owned()),
+        }
+    }
+}
+
+/// Connection state as Pal shows it (character Offline when not `Online`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PandoStatus {
+    /// Looking for Pando.
+    Connecting,
+    /// Connected and authenticated.
+    Online {
+        /// Server version, e.g. `v1.6.0`.
+        version: String,
+    },
+    /// Not running or not reachable; retried with backoff (1 s doubling to 30 s).
+    Offline {
+        /// Short cause, no secrets.
+        reason: String,
+    },
+    /// Reachable but the credentials were rejected.
+    Unauthorized,
+    /// Reachable but too old.
+    TooOld {
+        /// Minimum supported version.
+        min: String,
+        /// Version found.
+        found: String,
+    },
+}
+
+impl PandoStatus {
+    /// Pando can take a question now.
+    pub fn is_online(&self) -> bool {
+        matches!(self, Self::Online { .. })
+    }
+
+    fn from_state(state: &ConnectionState) -> Self {
+        match state {
+            ConnectionState::Connecting => Self::Connecting,
+            ConnectionState::Connected { version, .. } => Self::Online {
+                version: version.clone(),
+            },
+            ConnectionState::Unavailable { reason } => Self::Offline {
+                reason: reason.clone(),
+            },
+            ConnectionState::Unauthorized => Self::Unauthorized,
+            ConnectionState::TooOld { min, found } => Self::TooOld {
+                min: min.clone(),
+                found: found.clone(),
+            },
+        }
+    }
+}
+
+/// Errors of [`Conversation`] calls (errors during a reply arrive as [`ReplyEvent`]s).
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Pando is not reachable (or still connecting).
+    #[error("pando is offline: {0}")]
+    Offline(String),
+    /// Pando rejected the credentials.
+    #[error("pando rejected the credentials")]
+    Unauthorized,
+    /// Pando is older than supported.
+    #[error("pando {found} is older than the supported {min}")]
+    TooOld {
+        /// Minimum supported version.
+        min: String,
+        /// Version found.
+        found: String,
+    },
+    /// The session file could not be read or written.
+    #[error("session file: {0}")]
+    SessionFile(#[from] std::io::Error),
+    /// Any other answer from Pando (for example 409 `busy_elsewhere`).
+    #[error(transparent)]
+    Pando(pando_client::Error),
+}
+
+/// Result alias of this crate.
+pub type Result<T> = std::result::Result<T, Error>;
+
+impl From<PandoStatus> for Error {
+    fn from(s: PandoStatus) -> Self {
+        match s {
+            PandoStatus::Connecting => Self::Offline("still connecting".to_owned()),
+            PandoStatus::Online { .. } => Self::Offline("connection lost".to_owned()),
+            PandoStatus::Offline { reason } => Self::Offline(reason),
+            PandoStatus::Unauthorized => Self::Unauthorized,
+            PandoStatus::TooOld { min, found } => Self::TooOld { min, found },
+        }
+    }
+}
+
+/// One event of a reply. A reply ends with exactly one of `Done`, `Error` or `Offline`, then
+/// the channel closes. After [`Conversation::cancel`] the channel just closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyEvent {
+    /// Raw answer text as it streams.
+    Delta(String),
+    /// A complete sentence for TTS (the first one is cut at a comma when long).
+    Sentence(String),
+    /// Pando waits for a tool approval (v0.1 only reports it; the user answers in Pando).
+    NeedsApproval(String),
+    /// Pando asks the user a question (v0.1 only reports it).
+    Question(String),
+    /// The run finished.
+    Done,
+    /// Pando reported an error for the run.
+    Error(String),
+    /// The connection dropped mid-reply (Pando stopped or restarted). The run may still be
+    /// alive on the server; a reconnect is under way.
+    Offline(String),
+}
+
+#[derive(Debug, Default)]
+struct State {
+    session_id: Option<String>,
+    run: Option<Run>,
+    next_run: u64,
+    /// Session whose run was cancelled and may still be winding down on the server.
+    cancelled: Option<String>,
+}
+
+#[derive(Debug)]
+struct Run {
+    id: u64,
+    task: tokio::task::AbortHandle,
+}
+
+#[derive(Debug)]
+struct Inner {
+    service: ConnectionService,
+    store: SessionStore,
+    model: Option<String>,
+    title: Option<String>,
+    connect_wait: Duration,
+    state: Mutex<State>,
+}
+
+impl Inner {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records the session id announced by Pando; returns true when it is a new session.
+    fn adopt_session(&self, id: &str) -> bool {
+        let mut st = self.state();
+        if st.session_id.as_deref() == Some(id) {
+            return false;
+        }
+        st.session_id = Some(id.to_owned());
+        drop(st);
+        if let Err(e) = self.store.save(id) {
+            tracing::warn!(error = %e, "could not persist the pando session id");
+        }
+        true
+    }
+
+    fn finish_run(&self, run_id: u64) {
+        let mut st = self.state();
+        if st.run.as_ref().is_some_and(|r| r.id == run_id) {
+            st.run = None;
+        }
+    }
+}
+
+/// Pal's conversation with Pando: one persistent session, one run at a time.
+#[derive(Debug, Clone)]
+pub struct Conversation {
+    inner: Arc<Inner>,
+}
+
+impl Conversation {
+    /// Starts the connection service (discovery or `endpoint`, token, local CA) and waits up to
+    /// `connect_wait` for a first answer. An offline Pando is not an error: the status says
+    /// `Offline` and the service keeps retrying. Needs a tokio runtime.
+    pub async fn connect(cfg: PandoConfig) -> Result<Self> {
+        let store = SessionStore::new(cfg.session_file.clone());
+        let session_id = store.load()?;
+        let ca = match cfg
+            .ca_path
+            .clone()
+            .or_else(pando_client::auth::default_ca_path)
+        {
+            Some(path) => pando_client::auth::load_local_ca(&path).map_err(Error::Pando)?,
+            None => None,
+        };
+        let mut discovery = Discovery {
+            manual_url: cfg.endpoint.clone(),
+            root_certificate_pem: ca,
+            ..Discovery::default()
+        };
+        if let Some(dir) = &cfg.registry_dir {
+            discovery.registry_dir = dir.clone();
+        }
+        let service = ConnectionService::start(ConnectionOptions {
+            discovery,
+            ..ConnectionOptions::default()
+        });
+        let mut rx = service.subscribe();
+        let _ = tokio::time::timeout(cfg.connect_wait, async {
+            loop {
+                if !matches!(rx.borrow_and_update().state, ConnectionState::Connecting) {
+                    break;
+                }
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                service,
+                store,
+                model: cfg.model.filter(|m| !m.is_empty()),
+                title: cfg.session_title,
+                connect_wait: cfg.connect_wait,
+                state: Mutex::new(State {
+                    session_id,
+                    ..State::default()
+                }),
+            }),
+        })
+    }
+
+    /// Current connection status.
+    pub fn status(&self) -> PandoStatus {
+        PandoStatus::from_state(&self.inner.service.subscribe().borrow().state)
+    }
+
+    /// A watcher that wakes on status changes.
+    pub fn status_watch(&self) -> StatusWatch {
+        StatusWatch {
+            rx: self.inner.service.subscribe(),
+        }
+    }
+
+    /// The current session id (`None` until the first reply of a new session).
+    pub fn session_id(&self) -> Option<String> {
+        self.inner.state().session_id.clone()
+    }
+
+    /// A run is in flight.
+    pub fn is_busy(&self) -> bool {
+        self.inner.state().run.is_some()
+    }
+
+    /// Sends `ask` (wrapped by [`build_prompt`]) on the session and streams the reply. A run
+    /// still in flight is cancelled first (barge-in). Fails fast when Pando is offline.
+    pub async fn ask(&self, ask: Ask) -> Result<mpsc::Receiver<ReplyEvent>> {
+        self.ask_raw(&build_prompt(&ask)).await
+    }
+
+    /// Like [`Conversation::ask`] with a prompt sent verbatim (no persona, facts or context).
+    pub async fn ask_raw(&self, prompt: &str) -> Result<mpsc::Receiver<ReplyEvent>> {
+        if self.is_busy() {
+            self.cancel().await;
+        }
+        let client = self.client().await?;
+        let (session_id, cancelled) = {
+            let mut st = self.inner.state();
+            (st.session_id.clone(), st.cancelled.take())
+        };
+        if let Some(sid) = cancelled.filter(|c| session_id.as_deref() == Some(c.as_str())) {
+            wait_idle(&client, &sid).await;
+        }
+        let stream = client
+            .chat_stream(session_id.as_deref(), prompt, self.inner.model.as_deref())
+            .await
+            .map_err(|e| self.map_error(e))?;
+        let (tx, rx) = mpsc::channel(REPLY_CHANNEL);
+        let mut st = self.inner.state();
+        st.next_run += 1;
+        let run_id = st.next_run;
+        let inner = self.inner.clone();
+        let task = tokio::spawn(pump(inner, client, stream, tx, run_id));
+        st.run = Some(Run {
+            id: run_id,
+            task: task.abort_handle(),
+        });
+        Ok(rx)
+    }
+
+    /// Aborts the reply in flight: drops the stream and asks Pando to cancel the run (Pando
+    /// keeps runs alive across disconnects, so dropping alone would not stop it). The reply
+    /// channel closes without a final event. No-op when idle.
+    pub async fn cancel(&self) {
+        let (run, sid) = {
+            let mut st = self.inner.state();
+            let run = st.run.take();
+            if run.is_some() {
+                st.cancelled = st.session_id.clone();
+            }
+            (run, st.session_id.clone())
+        };
+        let Some(run) = run else {
+            return;
+        };
+        run.task.abort();
+        let Some(sid) = sid else {
+            // The run had not announced its (new) session yet: nothing to cancel by id.
+            return;
+        };
+        let Some(client) = self.connected_client() else {
+            return;
+        };
+        match tokio::time::timeout(CANCEL_TIMEOUT, client.cancel(&sid)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => tracing::warn!(error = %e, "pando cancel failed"),
+            Err(_) => tracing::warn!("pando cancel timed out"),
+        }
+    }
+
+    /// Forgets the session ("olvida esta conversación"): cancels any run and the next ask
+    /// starts a new Pando session. The old session stays in Pando's history.
+    pub async fn reset(&self) -> Result<()> {
+        self.cancel().await;
+        {
+            let mut st = self.inner.state();
+            st.session_id = None;
+            st.cancelled = None;
+        }
+        self.inner.store.clear()?;
+        Ok(())
+    }
+
+    fn connected_client(&self) -> Option<PandoClient> {
+        let rx = self.inner.service.subscribe();
+        let snap: &Snapshot = &rx.borrow();
+        match (&snap.state, &snap.client) {
+            (ConnectionState::Connected { .. }, Some(c)) => Some(c.clone()),
+            _ => None,
+        }
+    }
+
+    /// The client when connected; otherwise nudges a reconnect and waits up to `connect_wait`.
+    async fn client(&self) -> Result<PandoClient> {
+        if let Some(c) = self.connected_client() {
+            return Ok(c);
+        }
+        self.inner.service.nudge();
+        match tokio::time::timeout(self.inner.connect_wait, self.inner.service.link()).await {
+            Ok(link) => Ok(link.client),
+            Err(_) => Err(self.status().into()),
+        }
+    }
+
+    fn map_error(&self, e: pando_client::Error) -> Error {
+        use pando_client::Error as E;
+        match e {
+            E::Unreachable(m) => {
+                self.inner.service.nudge();
+                Error::Offline(m)
+            }
+            E::Timeout => {
+                self.inner.service.nudge();
+                Error::Offline("request timed out".to_owned())
+            }
+            E::Unauthorized | E::BasicAuthRequired => Error::Unauthorized,
+            other => Error::Pando(other),
+        }
+    }
+}
+
+/// Watches [`PandoStatus`] changes.
+#[derive(Debug)]
+pub struct StatusWatch {
+    rx: watch::Receiver<Snapshot>,
+}
+
+impl StatusWatch {
+    /// The current status.
+    pub fn current(&mut self) -> PandoStatus {
+        PandoStatus::from_state(&self.rx.borrow_and_update().state)
+    }
+
+    /// Waits for the next status change. `None` once the conversation is gone.
+    pub async fn changed(&mut self) -> Option<PandoStatus> {
+        let before = self.current();
+        loop {
+            self.rx.changed().await.ok()?;
+            let now = self.current();
+            if now != before {
+                return Some(now);
+            }
+        }
+    }
+}
+
+/// Polls `/pending` until the session has no active run (bounded by [`IDLE_WAIT`]), so a new
+/// prompt starts a run instead of steering the one being cancelled.
+async fn wait_idle(client: &PandoClient, sid: &str) {
+    let _ = tokio::time::timeout(IDLE_WAIT, async {
+        loop {
+            match client.pending(sid).await {
+                Ok(p) if p.running => tokio::time::sleep(IDLE_POLL).await,
+                _ => return,
+            }
+        }
+    })
+    .await;
+}
+
+fn describe_permission(p: &PermissionRequest) -> String {
+    match (p.tool_name.trim(), p.description.trim()) {
+        ("", d) => d.to_owned(),
+        (t, "") => t.to_owned(),
+        (t, d) => format!("{t}: {d}"),
+    }
+}
+
+fn describe_question(q: &QuestionRequest) -> String {
+    q.questions
+        .iter()
+        .map(|q| q.question.trim())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Reads the chat stream and forwards [`ReplyEvent`]s until a terminal event.
+async fn pump(
+    inner: Arc<Inner>,
+    client: PandoClient,
+    mut stream: ChatStream,
+    tx: mpsc::Sender<ReplyEvent>,
+    run_id: u64,
+) {
+    let mut seg = SentenceStream::new();
+    let mut new_session: Option<String> = None;
+    // `false` once the receiver is gone: stop reading (the run goes on in Pando).
+    let send = |ev: ReplyEvent| {
+        let tx = tx.clone();
+        async move { tx.send(ev).await.is_ok() }
+    };
+    let terminal = loop {
+        let ev = match stream.next().await {
+            Ok(Some(ev)) => ev,
+            Ok(None) => {
+                inner.service.nudge();
+                break Some(ReplyEvent::Offline(
+                    "the stream ended before the run finished".to_owned(),
+                ));
+            }
+            Err(e) => {
+                inner.service.nudge();
+                break Some(ReplyEvent::Offline(e.to_string()));
+            }
+        };
+        let mut out = Vec::new();
+        match ev {
+            ChatEvent::Session { session_id, .. } if !session_id.is_empty() => {
+                if inner.adopt_session(&session_id) {
+                    new_session = Some(session_id);
+                }
+            }
+            ChatEvent::ContentDelta(text) if !text.is_empty() => {
+                let sentences = seg.push(&text);
+                out.push(ReplyEvent::Delta(text));
+                out.extend(sentences.into_iter().map(ReplyEvent::Sentence));
+            }
+            // A tool call or an injected prompt closes the current text block.
+            ChatEvent::ToolCall(_)
+            | ChatEvent::SteeringInjected(_)
+            | ChatEvent::ConclusionInjected(_) => {
+                out.extend(seg.flush().into_iter().map(ReplyEvent::Sentence));
+            }
+            ChatEvent::PermissionRequest(p) => {
+                out.push(ReplyEvent::NeedsApproval(describe_permission(&p)));
+            }
+            ChatEvent::QuestionRequest(q) => out.push(ReplyEvent::Question(describe_question(&q))),
+            ChatEvent::Error(e) => {
+                for s in seg.flush() {
+                    if !send(ReplyEvent::Sentence(s)).await {
+                        break;
+                    }
+                }
+                break Some(ReplyEvent::Error(e));
+            }
+            ChatEvent::Done => {
+                for s in seg.flush() {
+                    if !send(ReplyEvent::Sentence(s)).await {
+                        break;
+                    }
+                }
+                break Some(ReplyEvent::Done);
+            }
+            _ => {}
+        }
+        let mut alive = true;
+        for ev in out {
+            if !send(ev).await {
+                alive = false;
+                break;
+            }
+        }
+        if !alive {
+            break None;
+        }
+    };
+    if let Some(ev) = terminal {
+        let done = ev == ReplyEvent::Done;
+        let _ = tx.send(ev).await;
+        if done
+            && let (Some(sid), Some(title)) = (new_session, inner.title.clone())
+            && let Err(e) = client.rename_session(&sid, &title).await
+        {
+            tracing::debug!(error = %e, "could not title the pando session");
+        }
+    }
+    inner.finish_run(run_id);
+}

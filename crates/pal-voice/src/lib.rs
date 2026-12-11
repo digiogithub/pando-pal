@@ -1,0 +1,246 @@
+//! Pando Pal voice layer (`docs/m2-design.md`, proposal §3.4).
+//!
+//! A tokio engine that supervises the two voice worker processes (`pando-stt`, `pando-tts`)
+//! over `voice-proto` stdio frames, streams the microphone (16 kHz mono f32) to STT while
+//! listening, and plays TTS PCM per sentence with a level envelope for lip-sync.
+//!
+//! The workers are separate processes and are never linked into this crate (licences:
+//! `pando-tts` is GPL-3 as a binary; pando-assistant ADR 0007).
+//!
+//! Workers are spawned **eagerly** by [`spawn`] so the models are loaded and warm before the
+//! first click (Whistle and Piper load in about a second; doing it on first use would add
+//! that to the first answer). Each worker is restarted with exponential backoff when it dies;
+//! a protocol version mismatch, a wrong role or a model that cannot be loaded are refused for
+//! good and reported as a fatal [`VoiceEvent::WorkerDown`].
+
+mod backend;
+mod engine;
+pub mod vad;
+mod worker;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tokio::sync::{mpsc, oneshot};
+
+pub use backend::{AudioBackend, CpalBackend, ErrorSink, FakeAudio, FrameSink};
+pub use voice_proto::{PROTOCOL_VERSION, Role};
+pub use worker::Backoff;
+
+/// Default Piper voice (Spanish, Spain).
+pub const DEFAULT_VOICE: &str = "piper-es_ES-davefx-medium";
+/// Default STT model directory name.
+pub const DEFAULT_STT_MODEL: &str = "whistle";
+
+/// Voice configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceConfig {
+    /// `pando-stt` binary.
+    pub stt_worker: PathBuf,
+    /// `pando-tts` binary.
+    pub tts_worker: PathBuf,
+    /// Extra arguments for the STT worker (the fake worker takes its role here).
+    pub stt_args: Vec<String>,
+    /// Extra arguments for the TTS worker.
+    pub tts_args: Vec<String>,
+    /// Directory holding one sub-directory per model (`whistle/`, `piper-es_ES-davefx-medium/`).
+    pub models_dir: PathBuf,
+    /// STT model: a sub-directory of `models_dir` holding a `.cact` file, or a path to the
+    /// model file itself.
+    pub stt_model: String,
+    /// TTS voice: a sub-directory of `models_dir` (Piper or Kokoro model directory).
+    pub voice: String,
+    /// Kokoro speaker name or number (Piper ignores it).
+    pub speaker: String,
+    /// Language code for STT and the speech normaliser (`es`, `en`).
+    pub language: String,
+    /// TTS speed factor (1.0 = normal).
+    pub speed: f32,
+    /// STT biasing phrases ("Pando", project names).
+    pub keywords: Vec<String>,
+    /// Silence after speech that produces [`VoiceEvent::EndOfSpeech`].
+    pub end_of_speech: Duration,
+    /// Worker restart policy.
+    pub backoff: Backoff,
+}
+
+impl VoiceConfig {
+    /// Configuration with the defaults (Whistle, Piper es_ES, Spanish).
+    #[must_use]
+    pub fn new(stt_worker: PathBuf, tts_worker: PathBuf, models_dir: PathBuf) -> Self {
+        Self {
+            stt_worker,
+            tts_worker,
+            stt_args: Vec::new(),
+            tts_args: Vec::new(),
+            models_dir,
+            stt_model: DEFAULT_STT_MODEL.into(),
+            voice: DEFAULT_VOICE.into(),
+            speaker: String::new(),
+            language: "es".into(),
+            speed: 1.0,
+            keywords: vec!["Pando".into()],
+            end_of_speech: Duration::from_millis(600),
+            backoff: Backoff::default(),
+        }
+    }
+
+    /// Path sent with `LoadStt`.
+    #[must_use]
+    pub fn stt_model_path(&self) -> PathBuf {
+        let p = self.models_dir.join(&self.stt_model);
+        if p.is_dir()
+            && let Ok(rd) = std::fs::read_dir(&p)
+        {
+            let mut cact: Vec<PathBuf> = rd
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|f| f.extension().is_some_and(|x| x == "cact"))
+                .collect();
+            cact.sort();
+            if let Some(f) = cact.into_iter().next() {
+                return f;
+            }
+        }
+        p
+    }
+
+    /// Directory sent with `LoadTts`.
+    #[must_use]
+    pub fn tts_model_dir(&self) -> PathBuf {
+        self.models_dir.join(&self.voice)
+    }
+}
+
+/// Everything the voice layer reports.
+#[derive(Debug, Clone, PartialEq)]
+pub enum VoiceEvent {
+    /// Both workers are ready (sent again after a restart).
+    Ready,
+    /// A worker died or was refused. `fatal`: no restart will follow.
+    WorkerDown {
+        role: Role,
+        reason: String,
+        fatal: bool,
+    },
+    /// Live transcript so far while listening.
+    Partial(String),
+    /// Transcript of the utterance, after [`VoiceHandle::stop_listening`].
+    Final(String),
+    /// While listening: speech was followed by at least `end_of_speech` of silence.
+    EndOfSpeech,
+    /// Normalised microphone level 0..=1, about 25 Hz while listening.
+    MicLevel(f32),
+    /// Normalised output level 0..=1, about 30 Hz while speaking (a final 0.0 when it stops).
+    SpeechLevel(f32),
+    /// The first audio of a stretch of utterance `u` was queued for playback.
+    SpeakingStarted(u64),
+    /// Utterance `u` has nothing left to play (drained or stopped). Also sent for an utterance
+    /// whose text produced no audio, without a `SpeakingStarted`.
+    SpeakingFinished(u64),
+    /// Recoverable problem (no microphone, STT unavailable, synthesis error).
+    Error(String),
+}
+
+/// Errors of [`spawn`].
+#[derive(Debug, thiserror::Error)]
+pub enum VoiceError {
+    #[error("voice worker not found: {0}")]
+    WorkerNotFound(PathBuf),
+    #[error("no tokio runtime: spawn() must be called from inside one")]
+    NoRuntime,
+}
+
+#[derive(Debug)]
+pub(crate) enum Cmd {
+    StartListening,
+    StopListening,
+    Speak { text: String, utterance: u64 },
+    StopSpeaking,
+    Shutdown(oneshot::Sender<()>),
+}
+
+/// Cheap, cloneable handle to the voice engine. The engine stops (and the workers are shut
+/// down) when every handle is dropped or [`VoiceHandle::shutdown`] is called.
+#[derive(Debug, Clone)]
+pub struct VoiceHandle {
+    tx: mpsc::UnboundedSender<Cmd>,
+}
+
+impl VoiceHandle {
+    /// Open the microphone and stream 16 kHz audio to STT.
+    pub async fn start_listening(&self) {
+        let _ = self.tx.send(Cmd::StartListening);
+    }
+
+    /// Close the microphone; the transcript arrives as [`VoiceEvent::Final`].
+    pub async fn stop_listening(&self) {
+        let _ = self.tx.send(Cmd::StopListening);
+    }
+
+    /// Queue a sentence (normalised for speech, split further if long) for utterance `utterance`.
+    pub async fn speak(&self, text: String, utterance: u64) {
+        let _ = self.tx.send(Cmd::Speak { text, utterance });
+    }
+
+    /// Barge-in: drop the queue, cancel synthesis and silence playback now.
+    pub async fn stop_speaking(&self) {
+        let _ = self.tx.send(Cmd::StopSpeaking);
+    }
+
+    /// Stop the engine and the workers, and wait until the worker processes are gone.
+    pub async fn shutdown(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(Cmd::Shutdown(tx)).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
+
+/// Start the voice engine on the real audio devices.
+pub fn spawn(cfg: VoiceConfig) -> Result<(VoiceHandle, mpsc::Receiver<VoiceEvent>), VoiceError> {
+    spawn_with(cfg, Box::new(CpalBackend::new()))
+}
+
+/// Start the voice engine with an explicit audio backend (tests use [`FakeAudio`]).
+pub fn spawn_with(
+    cfg: VoiceConfig,
+    backend: Box<dyn AudioBackend>,
+) -> Result<(VoiceHandle, mpsc::Receiver<VoiceEvent>), VoiceError> {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return Err(VoiceError::NoRuntime);
+    }
+    for w in [&cfg.stt_worker, &cfg.tts_worker] {
+        if !w.is_file() {
+            return Err(VoiceError::WorkerNotFound(w.clone()));
+        }
+    }
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (etx, erx) = mpsc::channel(256);
+    engine::start(cfg, backend, rx, etx);
+    Ok((VoiceHandle { tx }, erx))
+}
+
+/// Find a worker binary: `env_var` (e.g. `PANDO_PAL_STT_WORKER`), next to the running
+/// executable, then `PATH`. `None` when not found.
+#[must_use]
+pub fn locate_worker(name: &str, env_var: &str) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(env_var).map(PathBuf::from)
+        && p.is_file()
+    {
+        return Some(p);
+    }
+    let exe_name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        dirs.push(dir.to_path_buf());
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    dirs.iter()
+        .map(|d: &PathBuf| Path::new(d).join(&exe_name))
+        .find(|c| c.is_file())
+}
