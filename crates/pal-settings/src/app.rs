@@ -1,0 +1,769 @@
+//! The libcosmic application: nav bar pages over the [`Form`] view-model.
+//!
+//! Saving writes `config.toml` with `pal_config::Config::save` and then asks the daemon to
+//! `reload_config` over IPC. Daemon calls use the blocking `pal-ipc` client on tokio's
+//! blocking pool, so a hung daemon never freezes the window.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use cosmic::app::{Core, Task};
+use cosmic::iced::{Alignment, Length, Subscription};
+use cosmic::widget::{self, nav_bar, settings};
+use cosmic::{ApplicationExt as _, Element, executor};
+use pal_config::{Colour, Config};
+use pal_ipc::{Command, Response, State, client};
+
+use crate::model::{
+    self, DEFAULT_EXPORT, EOS_MAX_MS, EOS_MIN_MS, EOS_STEP_MS, Form, LANGUAGES, MemoryView,
+    STT_ENV, TALK_COMMAND, TTS_ENV, WorkerInfo,
+};
+use crate::preview;
+
+/// How often the daemon status is refreshed.
+const STATUS_EVERY: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Appearance,
+    Voice,
+    Pando,
+    Context,
+    Memory,
+    Hotkey,
+    About,
+}
+
+impl Page {
+    const ALL: [Page; 7] = [
+        Page::Appearance,
+        Page::Voice,
+        Page::Pando,
+        Page::Context,
+        Page::Memory,
+        Page::Hotkey,
+        Page::About,
+    ];
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Appearance => "Appearance",
+            Page::Voice => "Voice",
+            Page::Pando => "Pando",
+            Page::Context => "Context",
+            Page::Memory => "Memory",
+            Page::Hotkey => "Hotkey",
+            Page::About => "About",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Appearance => "preferences-desktop-appearance-symbolic",
+            Page::Voice => "audio-input-microphone-symbolic",
+            Page::Pando => "network-server-symbolic",
+            Page::Context => "view-reveal-symbolic",
+            Page::Memory => "drive-harddisk-symbolic",
+            Page::Hotkey => "input-keyboard-symbolic",
+            Page::About => "help-about-symbolic",
+        }
+    }
+}
+
+/// What `main` hands to the app.
+#[derive(Debug, Clone)]
+pub struct Flags {
+    pub config: Config,
+    pub config_path: PathBuf,
+    /// Set when the file could not be read (defaults are shown; saving overwrites it).
+    pub load_error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Colour(Colour),
+    Voice(usize),
+    Language(usize),
+    EndOfSpeech(f64),
+    Endpoint(String),
+    Model(String),
+    SendTitle(bool),
+    NewApp(String),
+    AddApp,
+    RemoveApp(usize),
+    LogUtterances(bool),
+    Save,
+    Revert,
+    Saved(Result<String, String>),
+    RefreshStatus,
+    Status(Result<Box<State>, String>),
+    RefreshMemory,
+    Memory(Result<String, String>),
+    Forget(i64),
+    Forgot(Result<String, String>),
+    ExportPath(String),
+    Export,
+    Exported(Result<String, String>),
+    CopyCommand,
+}
+
+pub struct App {
+    core: Core,
+    nav: nav_bar::Model,
+    config_path: PathBuf,
+    /// What is on disk (last load or save).
+    saved: Config,
+    form: Form,
+    preview: widget::image::Handle,
+    models_dir: PathBuf,
+    voices: Vec<String>,
+    stt: WorkerInfo,
+    tts: WorkerInfo,
+    status: Result<Box<State>, String>,
+    memory: Option<Result<MemoryView, String>>,
+    new_app: String,
+    export_path: String,
+    /// Result of the last action (save, forget, export, copy).
+    notice: Option<String>,
+}
+
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App")
+            .field("config_path", &self.config_path)
+            .field("form", &self.form)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Runs a blocking call on tokio's blocking pool and maps its result to a message.
+fn blocking<T, F, M>(f: F, map: M) -> Task<Message>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+    M: FnOnce(T) -> Message + Send + 'static,
+{
+    cosmic::task::future(async move {
+        match tokio::task::spawn_blocking(f).await {
+            Ok(v) => map(v),
+            Err(e) => Message::Saved(Err(format!("background task failed: {e}"))),
+        }
+    })
+}
+
+fn ipc(cmd: Command) -> Result<Response, String> {
+    client::send(cmd).map_err(|e| e.to_string())
+}
+
+fn preview_handle(c: Colour) -> widget::image::Handle {
+    let f = preview::render(c);
+    widget::image::Handle::from_rgba(f.width, f.height, f.rgba)
+}
+
+impl App {
+    fn refresh_voices(&mut self) {
+        self.models_dir = model::models_dir(self.saved.voice.models_dir.as_deref());
+        self.voices = model::list_voices(&self.models_dir, &self.form.voice);
+        self.stt =
+            model::locate_worker_env(self.saved.voice.stt_worker.as_deref(), "pando-stt", STT_ENV);
+        self.tts =
+            model::locate_worker_env(self.saved.voice.tts_worker.as_deref(), "pando-tts", TTS_ENV);
+    }
+
+    fn dirty(&self) -> bool {
+        self.form != Form::from_config(&self.saved)
+    }
+
+    fn refresh_status() -> Task<Message> {
+        blocking(
+            || ipc(Command::Status),
+            |r| {
+                Message::Status(r.and_then(|resp| {
+                    resp.state
+                        .map(Box::new)
+                        .ok_or_else(|| "no state in reply".to_owned())
+                }))
+            },
+        )
+    }
+
+    fn refresh_memory() -> Task<Message> {
+        blocking(|| memory_op("export", None), Message::Memory)
+    }
+
+    fn save(&mut self) -> Task<Message> {
+        let new = match self.form.apply(&self.saved) {
+            Ok(c) => c,
+            Err(e) => {
+                self.notice = Some(format!("Not saved: {e}"));
+                return Task::none();
+            }
+        };
+        if let Err(e) = new.save(&self.config_path) {
+            self.notice = Some(format!("Not saved: {e}"));
+            return Task::none();
+        }
+        let restart = model::restart_needed(&self.saved, &new);
+        self.saved = new;
+        self.form = Form::from_config(&self.saved);
+        self.refresh_voices();
+        let restart_note = if restart.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Restart the daemon (`pal daemon`) to apply: {}.",
+                restart.join(", ")
+            )
+        };
+        blocking(
+            || ipc(Command::ReloadConfig),
+            move |r| {
+                Message::Saved(match r {
+                    Ok(resp) => Ok(format!(
+                        "Saved. Daemon: {}.{restart_note}",
+                        resp.text.unwrap_or_else(|| "reloaded".to_owned())
+                    )),
+                    Err(e) => Err(format!(
+                        "Saved to config.toml; daemon not notified ({e}). It applies at the next start."
+                    )),
+                })
+            },
+        )
+    }
+
+    // --- pages ------------------------------------------------------------------------------
+
+    fn page_appearance(&self) -> Element<'_, Message> {
+        let mut colours = settings::section().title("Colour");
+        for c in Colour::ALL {
+            colours = colours.add(settings::item::builder(model::colour_label(c)).radio(
+                c,
+                Some(self.form.colour),
+                Message::Colour,
+            ));
+        }
+        let side = preview::logical_size();
+        let preview = widget::container(
+            widget::image(self.preview.clone())
+                .width(Length::Fixed(side))
+                .height(Length::Fixed(side)),
+        )
+        .width(Length::Fill)
+        .align_x(Alignment::Center);
+        widget::column::with_children(vec![
+            preview.into(),
+            colours.into(),
+            widget::text::caption("The colour applies live when you save.").into(),
+        ])
+        .spacing(12)
+        .into()
+    }
+
+    fn page_voice(&self) -> Element<'_, Message> {
+        let workers = settings::section()
+            .title("Voice workers (read-only)")
+            .add(settings::item(
+                "Speech recognition (pando-stt)",
+                widget::text::caption(self.stt.label()),
+            ))
+            .add(settings::item(
+                "Speech synthesis (pando-tts)",
+                widget::text::caption(self.tts.label()),
+            ))
+            .add(settings::item(
+                "Models directory",
+                widget::text::caption(self.models_dir.display().to_string()),
+            ));
+        let selected_voice = self.voices.iter().position(|v| *v == self.form.voice);
+        let mut voices = settings::section().title("Voice");
+        if self.voices.is_empty() {
+            voices = voices.add(settings::item(
+                "No voices",
+                widget::text::caption("no piper-* / kokoro* directories in the models dir"),
+            ));
+        }
+        for (i, v) in self.voices.iter().enumerate() {
+            voices = voices.add(settings::item::builder(v.as_str()).radio(
+                i,
+                selected_voice,
+                Message::Voice,
+            ));
+        }
+        let selected_lang = LANGUAGES.iter().position(|(c, _)| *c == self.form.language);
+        let mut lang = settings::section().title("Language");
+        for (i, (code, name)) in LANGUAGES.iter().enumerate() {
+            lang = lang.add(settings::item::builder(format!("{name} ({code})")).radio(
+                i,
+                selected_lang,
+                Message::Language,
+            ));
+        }
+        let eos = settings::section().title("Listening").add(settings::item(
+            format!(
+                "End of speech after {} ms of silence",
+                self.form.end_of_speech_ms
+            ),
+            widget::slider(
+                EOS_MIN_MS as f64..=EOS_MAX_MS as f64,
+                self.form.end_of_speech_ms as f64,
+                Message::EndOfSpeech,
+            )
+            .step(EOS_STEP_MS as f64)
+            .width(Length::Fixed(220.0)),
+        ));
+        widget::column::with_children(vec![
+            workers.into(),
+            voices.into(),
+            lang.into(),
+            eos.into(),
+            restart_hint("Voice changes apply after restarting the daemon (`pal daemon`)."),
+        ])
+        .spacing(12)
+        .into()
+    }
+
+    fn page_pando(&self) -> Element<'_, Message> {
+        let status = match &self.status {
+            Ok(s) => s.pando.clone(),
+            Err(e) => e.clone(),
+        };
+        let conn = settings::section()
+            .title("Connection")
+            .add(settings::item("Status", widget::text::body(status)))
+            .add(settings::item(
+                "Endpoint",
+                widget::text_input("discovery (instance registry)", &self.form.endpoint)
+                    .on_input(Message::Endpoint)
+                    .width(Length::Fixed(320.0)),
+            ))
+            .add(settings::item(
+                "Model",
+                widget::text_input("Pando decides", &self.form.model)
+                    .on_input(Message::Model)
+                    .width(Length::Fixed(320.0)),
+            ));
+        widget::column::with_children(vec![
+            conn.into(),
+            widget::text::caption(
+                "Leave the endpoint empty to find Pando automatically, and the model empty to \
+                 let Pando pick its default.",
+            )
+            .into(),
+            restart_hint("Pando changes apply after restarting the daemon (`pal daemon`)."),
+        ])
+        .spacing(12)
+        .into()
+    }
+
+    fn page_context(&self) -> Element<'_, Message> {
+        let general = settings::section().title("What Pando sees").add(
+            settings::item::builder("Send the focused window title")
+                .description("The app id is always sent, except for excluded apps.")
+                .toggler(self.form.send_title, Message::SendTitle),
+        );
+        let mut excluded = settings::section().title("Excluded apps (no context at all)");
+        if self.form.exclude_apps.is_empty() {
+            excluded = excluded.add(settings::item("None", widget::Space::new()));
+        }
+        for (i, app) in self.form.exclude_apps.iter().enumerate() {
+            excluded = excluded.add(settings::item(
+                app.as_str(),
+                widget::button::destructive("Remove").on_press(Message::RemoveApp(i)),
+            ));
+        }
+        excluded = excluded.add(settings::item_row(vec![
+            widget::text_input("app id, e.g. org.keepassxc.KeePassXC", &self.new_app)
+                .on_input(Message::NewApp)
+                .on_submit(|_| Message::AddApp)
+                .width(Length::Fill)
+                .into(),
+            widget::button::standard("Add")
+                .on_press(Message::AddApp)
+                .into(),
+        ]));
+        widget::column::with_children(vec![
+            general.into(),
+            excluded.into(),
+            widget::text::caption("Context settings apply live when you save.").into(),
+        ])
+        .spacing(12)
+        .into()
+    }
+
+    fn page_memory(&self) -> Element<'_, Message> {
+        let learning = settings::section().title("Learning").add(
+            settings::item::builder("Learn from what I say")
+                .description(
+                    "Keeps the rolling utterance log. Off pauses learning (the log is kept). \
+                     Applies live when you save.",
+                )
+                .toggler(self.form.log_utterances, Message::LogUtterances),
+        );
+        let mut children: Vec<Element<'_, Message>> = vec![learning.into()];
+        match &self.memory {
+            None => children.push(widget::text::body("Loading…").into()),
+            Some(Err(e)) => {
+                children.push(widget::text::body(format!("Memory unavailable: {e}")).into())
+            }
+            Some(Ok(view)) => {
+                if view.is_empty() {
+                    children.push(
+                        widget::text::body(
+                            "Nothing learned yet. Say \"recuerda que …\" to teach Pal a fact.",
+                        )
+                        .into(),
+                    );
+                }
+                children.push(fact_section("Facts", &view.facts));
+                children.push(fact_section("Aliases", &view.aliases));
+                let mut sc = settings::section().title("Shortcuts (read-only)");
+                if view.shortcuts.is_empty() {
+                    sc = sc.add(settings::item("None", widget::Space::new()));
+                }
+                for s in &view.shortcuts {
+                    let off = if s.enabled { "" } else { " (disabled)" };
+                    sc = sc.add(settings::item(
+                        format!("\"{}\"{off}", s.phrase),
+                        widget::text::caption(format!("{} · used {}×", s.action, s.uses)),
+                    ));
+                }
+                children.push(sc.into());
+            }
+        }
+        let export = settings::section()
+            .title("Export")
+            .add(settings::item_row(vec![
+                widget::text_input(DEFAULT_EXPORT, &self.export_path)
+                    .on_input(Message::ExportPath)
+                    .width(Length::Fill)
+                    .into(),
+                widget::button::standard("Export JSON")
+                    .on_press(Message::Export)
+                    .into(),
+                widget::button::text("Reload")
+                    .on_press(Message::RefreshMemory)
+                    .into(),
+            ]));
+        children.push(export.into());
+        widget::column::with_children(children).spacing(12).into()
+    }
+
+    fn page_hotkey(&self) -> Element<'_, Message> {
+        let steps = settings::section()
+            .title("Talk shortcut")
+            .add(settings::item(
+                "1. Open COSMIC Settings › Keyboard › Keyboard shortcuts › Custom shortcuts",
+                widget::Space::new(),
+            ))
+            .add(settings::item(
+                "2. Add a shortcut whose command is",
+                widget::row::with_children(vec![
+                    widget::text::monotext(TALK_COMMAND).into(),
+                    widget::button::standard("Copy command")
+                        .on_press(Message::CopyCommand)
+                        .into(),
+                ])
+                .spacing(8)
+                .align_y(Alignment::Center),
+            ))
+            .add(settings::item(
+                "3. Press it to start talking; press again to stop",
+                widget::Space::new(),
+            ));
+        widget::column::with_children(vec![
+            steps.into(),
+            widget::text::caption(
+                "Pal never grabs keys itself: COSMIC runs `pal talk`, which talks to the daemon.",
+            )
+            .into(),
+        ])
+        .spacing(12)
+        .into()
+    }
+
+    fn page_about(&self) -> Element<'_, Message> {
+        let daemon = match &self.status {
+            Ok(s) => format!(
+                "running (pid {}, v{}, up {} s)",
+                s.pid, s.version, s.uptime_secs
+            ),
+            Err(e) => e.clone(),
+        };
+        let mut sec = settings::section()
+            .title("Pando Pal")
+            .add(settings::item(
+                "Version",
+                widget::text::body(env!("CARGO_PKG_VERSION")),
+            ))
+            .add(settings::item("Licence", widget::text::body("MIT")))
+            .add(settings::item(
+                "Config file",
+                widget::text::caption(self.config_path.display().to_string()),
+            ))
+            .add(settings::item("Daemon", widget::text::caption(daemon)));
+        if let Ok(s) = &self.status {
+            for (k, v) in [
+                ("Voice", &s.voice),
+                ("Memory", &s.memory),
+                ("Overlay", &s.overlay),
+                ("Tray", &s.tray),
+            ] {
+                sec = sec.add(settings::item(k, widget::text::caption(v.clone())));
+            }
+        }
+        sec.into()
+    }
+}
+
+fn restart_hint(text: &'static str) -> Element<'static, Message> {
+    widget::text::caption(text).into()
+}
+
+fn fact_section<'a>(title: &'a str, rows: &'a [model::FactRow]) -> Element<'a, Message> {
+    let mut sec = settings::section().title(title);
+    if rows.is_empty() {
+        sec = sec.add(settings::item("None", widget::Space::new()));
+    }
+    for f in rows {
+        sec = sec.add(settings::item(
+            f.label(),
+            widget::button::destructive("Delete").on_press(Message::Forget(f.id)),
+        ));
+    }
+    sec.into()
+}
+
+/// `memory <op>` over IPC, returning the text output.
+fn memory_op(op: &str, key: Option<String>) -> Result<String, String> {
+    ipc(Command::Memory {
+        op: op.to_owned(),
+        key,
+    })
+    .map(|r| r.text.unwrap_or_default())
+}
+
+impl cosmic::Application for App {
+    type Executor = executor::Default;
+    type Flags = Flags;
+    type Message = Message;
+
+    const APP_ID: &'static str = "io.github.pando.PalSettings";
+
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn init(core: Core, flags: Flags) -> (Self, Task<Message>) {
+        let mut nav = nav_bar::Model::default();
+        for p in Page::ALL {
+            nav.insert()
+                .text(p.title())
+                .icon(widget::icon::from_name(p.icon()))
+                .data(p);
+        }
+        nav.activate_position(0);
+        let form = Form::from_config(&flags.config);
+        let mut app = App {
+            core,
+            nav,
+            config_path: flags.config_path,
+            preview: preview_handle(form.colour),
+            saved: flags.config,
+            form,
+            models_dir: PathBuf::new(),
+            voices: Vec::new(),
+            stt: WorkerInfo::Missing(String::new()),
+            tts: WorkerInfo::Missing(String::new()),
+            status: Err("checking the daemon…".to_owned()),
+            memory: None,
+            new_app: String::new(),
+            export_path: DEFAULT_EXPORT.to_owned(),
+            notice: flags
+                .load_error
+                .map(|e| format!("Config not loaded ({e}); showing defaults.")),
+        };
+        app.refresh_voices();
+        app.set_header_title("Pando Pal".to_owned());
+        let title = match app.core.main_window_id() {
+            Some(id) => app.set_window_title("Pando Pal Settings".to_owned(), id),
+            None => Task::none(),
+        };
+        (
+            app,
+            Task::batch([title, Self::refresh_status(), Self::refresh_memory()]),
+        )
+    }
+
+    fn nav_model(&self) -> Option<&nav_bar::Model> {
+        Some(&self.nav)
+    }
+
+    fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
+        self.nav.activate(id);
+        if self.nav.active_data::<Page>() == Some(&Page::Memory) {
+            return Self::refresh_memory();
+        }
+        Task::none()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        cosmic::iced::time::every(STATUS_EVERY).map(|_| Message::RefreshStatus)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Colour(c) => {
+                self.form.colour = c;
+                self.preview = preview_handle(c);
+            }
+            Message::Voice(i) => {
+                if let Some(v) = self.voices.get(i) {
+                    self.form.voice.clone_from(v);
+                }
+            }
+            Message::Language(i) => {
+                if let Some((code, _)) = LANGUAGES.get(i) {
+                    self.form.language = (*code).to_owned();
+                }
+            }
+            Message::EndOfSpeech(ms) => self.form.set_end_of_speech(ms),
+            Message::Endpoint(s) => self.form.endpoint = s,
+            Message::Model(s) => self.form.model = s,
+            Message::SendTitle(b) => self.form.send_title = b,
+            Message::NewApp(s) => self.new_app = s,
+            Message::AddApp => {
+                if self.form.add_excluded(&self.new_app) {
+                    self.new_app.clear();
+                }
+            }
+            Message::RemoveApp(i) => self.form.remove_excluded(i),
+            Message::LogUtterances(b) => self.form.log_utterances = b,
+            Message::Save => return self.save(),
+            Message::Revert => {
+                self.form = Form::from_config(&self.saved);
+                self.preview = preview_handle(self.form.colour);
+                self.notice = None;
+            }
+            Message::Saved(r) => {
+                let text = r.unwrap_or_else(|e| e);
+                tracing::info!("{text}");
+                self.notice = Some(text);
+                return Self::refresh_status();
+            }
+            Message::RefreshStatus => return Self::refresh_status(),
+            Message::Status(s) => {
+                match &s {
+                    Ok(st) => tracing::debug!(pando = %st.pando, "daemon status"),
+                    Err(e) => tracing::debug!("daemon status: {e}"),
+                }
+                self.status = s;
+            }
+            Message::RefreshMemory => return Self::refresh_memory(),
+            Message::Memory(r) => {
+                let view = r.and_then(|json| MemoryView::from_export(&json));
+                match &view {
+                    Ok(v) => tracing::info!(
+                        facts = v.facts.len(),
+                        aliases = v.aliases.len(),
+                        shortcuts = v.shortcuts.len(),
+                        "memory loaded"
+                    ),
+                    Err(e) => tracing::info!("memory unavailable: {e}"),
+                }
+                self.memory = Some(view);
+            }
+            Message::Forget(id) => {
+                return blocking(
+                    move || memory_op("forget", Some(model::forget_key(id))),
+                    Message::Forgot,
+                );
+            }
+            Message::Forgot(r) => {
+                self.notice = Some(r.unwrap_or_else(|e| format!("Not deleted: {e}")));
+                return Self::refresh_memory();
+            }
+            Message::ExportPath(s) => self.export_path = s,
+            Message::Export => {
+                let raw = if self.export_path.trim().is_empty() {
+                    DEFAULT_EXPORT.to_owned()
+                } else {
+                    self.export_path.clone()
+                };
+                let path = model::expand_home(&raw);
+                return blocking(
+                    move || {
+                        let json = memory_op("export", None)?;
+                        std::fs::write(&path, json)
+                            .map_err(|e| format!("{}: {e}", path.display()))?;
+                        Ok(format!("Exported to {}", path.display()))
+                    },
+                    Message::Exported,
+                );
+            }
+            Message::Exported(r) => {
+                self.notice = Some(r.unwrap_or_else(|e| format!("Export failed: {e}")));
+            }
+            Message::CopyCommand => {
+                self.notice = Some(format!("Copied `{TALK_COMMAND}` to the clipboard."));
+                return cosmic::iced::clipboard::write::<cosmic::Action<Message>>(
+                    TALK_COMMAND.to_owned(),
+                );
+            }
+        }
+        Task::none()
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let page = self
+            .nav
+            .active_data::<Page>()
+            .copied()
+            .unwrap_or(Page::About);
+        let body = match page {
+            Page::Appearance => self.page_appearance(),
+            Page::Voice => self.page_voice(),
+            Page::Pando => self.page_pando(),
+            Page::Context => self.page_context(),
+            Page::Memory => self.page_memory(),
+            Page::Hotkey => self.page_hotkey(),
+            Page::About => self.page_about(),
+        };
+        let mut footer: Vec<Element<'_, Message>> = Vec::new();
+        footer.push(
+            widget::text::caption(self.notice.clone().unwrap_or_default())
+                .width(Length::Fill)
+                .into(),
+        );
+        let dirty = self.dirty();
+        footer.push(
+            widget::button::standard("Revert")
+                .on_press_maybe(dirty.then_some(Message::Revert))
+                .into(),
+        );
+        footer.push(
+            widget::button::suggested("Save")
+                .on_press_maybe(dirty.then_some(Message::Save))
+                .into(),
+        );
+        let content = widget::column::with_children(vec![
+            widget::text::title3(page.title()).into(),
+            widget::scrollable::vertical(widget::container(body).padding([0, 16, 0, 0]))
+                .height(Length::Fill)
+                .into(),
+            widget::row::with_children(footer)
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .into(),
+        ])
+        .spacing(12)
+        .padding(16);
+        widget::container(content)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+}

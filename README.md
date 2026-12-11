@@ -43,6 +43,8 @@ target/release/pal state thinking # debug: force a character state; `pal state a
 target/release/pal ask "qué hora es"     # a full turn from text (no STT); --silent: no TTS
 target/release/pal say "Hola, soy Pal"   # debug: speak through TTS
 target/release/pal memory list           # also: memory forget <words|#id>, memory export
+target/release/pal settings              # settings window (pal-settings, libcosmic)
+target/release/pal reload-config         # daemon re-reads config.toml
 PAL_LOG=debug target/release/pal daemon   # verbose logs
 ```
 
@@ -58,6 +60,17 @@ Configuration lives in `~/.config/pando-pal/config.toml` (created with defaults 
 run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), Pando endpoint
 override (`pando_endpoint`) and `model`, `[voice]` (`stt_worker`, `tts_worker`,
 `models_dir`, `voice`, `language`, `end_of_speech_ms`), `[memory]` (`enabled`,
-`log_utterances`) and `[context]` (`send_title`, `exclude_apps`: what is sent to Pando about
-the focused window). Fast memory lives in `~/.local/share/pando-pal/memory.db`. Bind the
+`log_utterances`), `[decision]` (`enabled`, `timeout_ms`, optional `base_url`/`model`: the
+System One fast path that classifies ambiguous commands with Pando's decision model, or a
+local Ollama when Pando's model key is not available to Pal) and `[context]` (`send_title`,
+`exclude_apps`: what is sent to Pando about the focused window). Fast memory lives in `~/.local/share/pando-pal/memory.db`. Bind the
 talk hotkey in COSMIC Settings > Keyboard > Custom shortcuts to `pal talk`.
+
+Settings window: `pal settings` (or the tray's "Settings…") starts `pal-settings`, a
+libcosmic window in its own process (the `pal-settings` binary must sit next to `pal` or be
+on `PATH`). Pages: Appearance (colour with a live preview), Voice (workers found, voice,
+language, end-of-speech pause), Pando (endpoint, model, connection status), Context (window
+title toggle, excluded apps), Memory (facts, aliases, shortcuts; delete facts; export JSON;
+pause learning), Hotkey (how to bind `pal talk`) and About. Save writes `config.toml` and
+asks the daemon to reload it: colour, context and pause learning apply at once; voice,
+Pando and memory on/off apply after restarting `pal daemon` (the window says so).

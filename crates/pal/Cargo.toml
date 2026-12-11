@@ -23,6 +23,7 @@ pal-tracker = { path = "../pal-tracker" }
 pal-voice = { path = "../pal-voice" }
 pal-pando = { path = "../pal-pando" }
 pal-memory = { path = "../pal-memory" }
+pal-ipc = { path = "../pal-ipc" }
 # localtime_r for the "qué hora es" intent (already in the dependency tree).
 libc = "0.2"
 # StatusNotifierItem tray (same major as pando-assistant; tokio backend here).
@@ -43,6 +44,8 @@ models.workspace = true
 pando-client.workspace = true
 decide.workspace = true
 audio.workspace = true
+# System One transport (`decision.rs`); same version/features as pando-client's.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tempfile.workspace = true

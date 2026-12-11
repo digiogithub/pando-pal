@@ -1,5 +1,5 @@
 //! System tray (StatusNotifierItem via `ksni`): icon = a rendered character frame, menu =
-//! Show/Hide, Talk, Colour (radio submenu), Quit.
+//! Show/Hide, Talk, Colour (radio submenu), Settings…, Quit.
 //!
 //! The tray is optional. When no `org.kde.StatusNotifierWatcher` is on the session bus (the
 //! COSMIC status-area applet is not running, or another desktop without SNI), registration is
@@ -33,6 +33,8 @@ pub enum TrayEvent {
     ToggleVisible,
     Talk,
     Colour(Colour),
+    /// Open the settings window (`pal-settings`).
+    Settings,
     Quit,
     /// Registration status (`registered`, `waiting: <reason>`, `off`).
     Status(String),
@@ -203,6 +205,12 @@ impl ksni::Tray for PalTray {
                     }
                     .into(),
                 ],
+                ..Default::default()
+            }
+            .into(),
+            StandardItem {
+                label: "Settings…".into(),
+                activate: Box::new(|t: &mut Self| (t.sink)(TrayEvent::Settings)),
                 ..Default::default()
             }
             .into(),

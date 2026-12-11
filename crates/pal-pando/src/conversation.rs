@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use pando_client::chat::{PermissionRequest, QuestionRequest};
 use pando_client::connection::Snapshot;
+use pando_client::events::DecisionModelConfig;
 use pando_client::{
     ChatEvent, ChatStream, ConnectionOptions, ConnectionService, ConnectionState, Discovery,
     PandoClient,
@@ -382,6 +383,20 @@ impl Conversation {
         }
         self.inner.store.clear()?;
         Ok(())
+    }
+
+    /// Pando's System One decision-model config (`GET /api/v1/config/decision-model`). Does
+    /// not wait for a reconnect: an offline Pando fails at once, so callers on a latency
+    /// budget (the System One fast path) can fall back immediately. The API key is never
+    /// returned by Pando (only whether one is set, and a masked form).
+    pub async fn decision_model_config(&self) -> Result<DecisionModelConfig> {
+        let client = self
+            .connected_client()
+            .ok_or_else(|| Error::from(self.status()))?;
+        client
+            .decision_model_config()
+            .await
+            .map_err(|e| self.map_error(e))
     }
 
     fn connected_client(&self) -> Option<PandoClient> {

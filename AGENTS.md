@@ -45,7 +45,9 @@ Rules for AI agents working in this repository.
   workers), `conversation.rs` (conversation controller: pure state machine Event → Effect,
   owns the fast memory; idle/listening/transcribing/thinking/speaking, local intents, Pando
   turns, barge-in, offline notice, latencies; unit-tested with fake ports and in-memory
-  memory), `services.rs` (config → voice/Pando/memory, worker and models lookup, app launch
+  memory), `decision.rs` (System One fast path for `Unsure` matches over `decide`: endpoint
+  from Pando's decision-model config or `[decision] base_url`, constrained choice schema,
+  fail-closed floors, reqwest transport; tested against a mock `/v1/systemone` server), `services.rs` (config → voice/Pando/memory, worker and models lookup, app launch
   via `gtk-launch`/`gio launch` argv, local time), `director.rs` (pure motion logic: resting /
   perched / falling / dragging / surprised / hidden, owns `pal_tracker::perch::Perch`,
   unit-tested with fake time), `scene.rs` (`CharacterScene`: `pal_overlay::Scene` over
@@ -60,6 +62,24 @@ Rules for AI agents working in this repository.
 - Dependency rule: `pal-character`, `pal-overlay`, `pal-tracker` never depend on each other;
   only `pal` depends on all three.
 - `crates/pal-config/` — `config.toml` schema with defaults, load/create.
+- `crates/pal-ipc/` — the IPC protocol v1 (`Command`, `Response`, `State`, encode/decode,
+  socket paths) and the blocking client; `pal`'s `ipc.rs` / `client.rs` re-export it so the
+  daemon keeps `crate::ipc::*`. Shared by `pal` and `pal-settings`.
+- `crates/pal-settings/` — the `pal-settings` binary (libcosmic, separate process, Q4):
+  `model.rs` (pure view-model: `Form` <-> `Config`, restart rules, worker/models/voices
+  lookup for display, memory export parsing; unit-tested), `preview.rs` (character preview
+  via pal-character), `app.rs` (cosmic `Application`, nav bar pages, IPC on tokio's blocking
+  pool), `main.rs`. libcosmic is a git dependency pinned to one rev with
+  `default-features = false, features = ["wayland", "tokio"]` (no a11y, dbus-config, x11,
+  portals); bump deliberately. It never links pal-memory or the voice crates: memory is read
+  and edited over IPC (`memory export` / `forget #id`).
+- `crates/pal/src/settings.rs` — `pal settings` / tray "Settings…": spawns `pal-settings`
+  (next to `pal`, else `PATH`) detached (own process group, reaped by a thread), no shell.
+- `crates/pal/src/reload.rs` — `ReloadPlan`: IPC `reload_config` re-reads `config.toml`;
+  colour, `[context]`, `memory.log_utterances` and `hotkey_help` apply live; voice, Pando
+  endpoint/model, memory on/off, `[decision]` and unknown sections are reported as
+  "restart needed". `pal colour` / tray colour now persist only the colour (re-read the file)
+  so they never overwrite restart-only edits made by settings.
 - `crates/pal-voice/` — voice supervisor: `pando-stt`/`pando-tts` worker processes over
   voice-proto, mic capture/playback (`audio`), energy VAD, fake worker for tests.
 - `crates/pal-pando/` — Pando conversation: discovery, chat SSE, sentence streaming, cancel,
@@ -82,18 +102,24 @@ Rules for AI agents working in this repository.
   `pal status [--json]|talk|toggle|show|hide`, `pal state <name|auto>` (debug: force the
   character state), `pal colour <name>` (live + saved to config.toml), `pal doctor`,
   `pal ask [--silent] [--json] "<text>"` (full turn from text, prints answer + timings),
-  `pal say "<text>"` (TTS only), `pal memory list|forget <words|#id>|export`.
+  `pal say "<text>"` (TTS only), `pal memory list|forget <words|#id>|export`,
+  `pal settings` (window), `pal reload-config` (daemon re-reads config.toml).
 - Voice workers: config `[voice]` → `PANDO_PAL_STT_WORKER`/`PANDO_PAL_TTS_WORKER` → next to
   `pal` → `PATH`. Models: config → `$XDG_DATA_HOME/pando-pal/models` → pando-assistant's
   models dir (read-only fallback). `pal ask` / `pal say` play audio on the real speakers:
   use `--silent` in automated runs.
   The daemon survives without overlay (headless), without tracker (screen-edge only) and
   without tray (retries), without voice workers (voice off), with Pando offline and without
-  memory; `pal status` reports each (voice, pando, memory, conversation phase, last
-  transcript and latencies). Client exit codes: 3 daemon not running, 4 IPC error, 5 refused, 2 not implemented.
+  memory; `pal status` reports each (voice, pando, memory, System One decision, conversation
+  phase, last transcript and latencies). System One must stay fail-closed: never let it
+  invent slots or lower the learning floor (0.9) without updating `docs/m2-design.md`. Client exit codes: 3 daemon not running, 4 IPC error, 5 refused, 2 not implemented.
 - Isolated manual runs: set `PANDO_PAL_SOCKET=<path>` and `XDG_CONFIG_HOME`/`XDG_DATA_HOME`
   to a scratch dir so the real socket and `~/.config/pando-pal` are untouched. From an agent
   shell add `WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/$(id -u)`; with no monitor
   the overlay reports no outputs and the character stays unplaced. Kill only the daemon you
   started.
+- Settings window: `target/debug/pal-settings` (or `pal settings`). With no monitor the
+  window is created (xdg_toplevel) but never mapped; check start-up with the isolated env
+  above plus `PAL_LOG=info,pal_settings=debug timeout 8 target/debug/pal-settings` (logs
+  `daemon status` and `memory loaded` when a daemon is up). Kill only the instance you started.
 - Never add `pando-stt` / `pando-tts` (or sherpa-onnx, needle-sys) as dependencies of `pal`.

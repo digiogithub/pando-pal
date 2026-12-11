@@ -12,8 +12,10 @@
 //!
 //! - Talk while `Idle` starts listening; Talk while `Listening` (or VAD end of speech) stops
 //!   it; the final transcript is resolved locally first (`Memory::resolve`). A confident
-//!   intent runs locally; `Unsure` is treated as `None` in v0.1 (System One refinement is a
-//!   TODO); anything else goes to Pando with the relevant facts and the app context.
+//!   intent runs locally; `Unsure` asks System One ([`crate::decision`], phase `Thinking`)
+//!   when enabled and runs the intent it confirms; anything else (and every decision that
+//!   fails, times out or is below its floor) goes to Pando with the relevant facts and the
+//!   app context.
 //! - Talk while `Thinking`/`Speaking` is a barge-in: stop speaking, cancel the Pando run, and
 //!   listen again (a new turn).
 //! - Every sentence is spoken with its own TTS utterance id; the turn ends when Pando is done
@@ -29,7 +31,8 @@ use pal_pando::{AppContext, Ask, PandoStatus, ReplyEvent};
 use pal_voice::{Role, VoiceEvent};
 use tokio::sync::oneshot;
 
-use crate::ipc::{Latency, Mode, TurnReport};
+use crate::decision::{DecideRequest, DecisionResult, Verdict};
+use crate::ipc::{DecisionReport, Latency, Mode, TurnReport};
 
 /// Facts sent with each Pando question.
 pub const FACTS_PER_ASK: usize = 5;
@@ -39,6 +42,8 @@ pub const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(8);
 pub const THINK_TIMEOUT: Duration = Duration::from_secs(180);
 /// Longest wait for playback to finish once nothing else is pending.
 pub const SPEAK_TIMEOUT: Duration = Duration::from_secs(120);
+/// Safety net on top of the decision task's own hard deadline.
+pub const DECIDE_WATCHDOG: Duration = Duration::from_secs(3);
 /// Characters of the last transcript kept for `pal status`.
 const TRANSCRIPT_CHARS: usize = 120;
 
@@ -124,6 +129,13 @@ pub enum Event {
         error: String,
     },
     Pando(PandoStatus),
+    /// The System One decision of `turn` (see [`Effect::Decide`]).
+    Decided {
+        turn: u64,
+        result: DecisionResult,
+    },
+    /// New System One status label (daemon start, config refresh).
+    DecisionStatus(String),
 }
 
 /// What the daemon must do, in order.
@@ -142,6 +154,12 @@ pub enum Effect {
     Ask {
         turn: u64,
         ask: Ask,
+    },
+    /// Classify an unsure utterance with System One; answer with [`Event::Decided`] tagged
+    /// with `turn` (always, also on failure).
+    Decide {
+        turn: u64,
+        req: DecideRequest,
     },
     /// Cancel the Pando run in flight.
     Cancel,
@@ -211,6 +229,12 @@ pub struct Controller {
     outstanding: HashSet<u64>,
     /// Waiting for Pando events in this turn.
     pando_pending: bool,
+    /// Waiting for the System One decision of this turn (the utterance).
+    decision_pending: Option<DecideRequest>,
+    /// Ask System One about unsure utterances (`[decision] enabled`).
+    decision_enabled: bool,
+    decision_status: String,
+    last_decision: Option<String>,
     /// This turn is about Pando being offline (character `Offline`).
     offline_turn: bool,
     silent: bool,
@@ -256,6 +280,10 @@ impl Controller {
             next_speak: 1,
             outstanding: HashSet::new(),
             pando_pending: false,
+            decision_pending: None,
+            decision_enabled: false,
+            decision_status: "off".to_owned(),
+            last_decision: None,
             offline_turn: false,
             silent: false,
             muted: false,
@@ -330,6 +358,27 @@ impl Controller {
         }
     }
 
+    /// Pause or resume the utterance log (`reload_config`); no-op without memory.
+    pub fn set_memory_logging(&mut self, enabled: bool) {
+        if let Some(m) = self.memory.as_mut() {
+            m.set_logging(enabled);
+        }
+    }
+
+    /// Enables the System One fast path (the daemon passes `[decision] enabled`).
+    pub fn set_decision(&mut self, enabled: bool) {
+        self.decision_enabled = enabled;
+        self.decision_status = if enabled { "starting" } else { "off" }.to_owned();
+    }
+
+    /// `pal status` label of the System One fast path.
+    pub fn decision_label(&self) -> String {
+        match &self.last_decision {
+            Some(last) => format!("{}; last: {last}", self.decision_status),
+            None => self.decision_status.clone(),
+        }
+    }
+
     pub fn last_transcript(&self) -> &str {
         &self.last_transcript
     }
@@ -396,6 +445,14 @@ impl Controller {
                 }
             }
             Event::Pando(s) => self.pando = s,
+            Event::Decided { turn, result } => {
+                if turn == self.turn
+                    && let Some(req) = self.decision_pending.take()
+                {
+                    self.on_decided(req, result, now, &mut fx);
+                }
+            }
+            Event::DecisionStatus(s) => self.decision_status = s,
         }
         fx
     }
@@ -408,6 +465,20 @@ impl Controller {
         };
         let age = now.saturating_duration_since(since);
         match self.phase {
+            Phase::Thinking if self.decision_pending.is_some() && age >= DECIDE_WATCHDOG => {
+                tracing::warn!("no System One decision after {age:?}; asking Pando");
+                if let Some(req) = self.decision_pending.take() {
+                    self.report.decision = Some(DecisionReport {
+                        outcome: "timeout".to_owned(),
+                        candidate: crate::decision::intent_key(&req.candidate).to_owned(),
+                        ms: ms(now, since),
+                        detail: Some("watchdog".to_owned()),
+                        ..DecisionReport::default()
+                    });
+                    self.ask_pando(req.text, now, &mut fx);
+                }
+                self.maybe_finish(now);
+            }
             Phase::Transcribing if age >= TRANSCRIBE_TIMEOUT => {
                 tracing::warn!("no transcript after {age:?}; giving up");
                 self.report.error = Some("no transcript".to_owned());
@@ -477,6 +548,7 @@ impl Controller {
         self.turn += 1;
         self.outstanding.clear();
         self.pando_pending = false;
+        self.decision_pending = None;
         self.offline_turn = false;
         self.silent = false;
         self.sleeping = false;
@@ -499,6 +571,7 @@ impl Controller {
             }
         }
         self.pando_pending = false;
+        self.decision_pending = None;
         self.outstanding.clear();
         self.report.interrupted = true;
         self.finish(now);
@@ -516,9 +589,11 @@ impl Controller {
         self.since = None;
         self.offline_turn = false;
         self.pando_pending = false;
+        self.decision_pending = None;
         let report = std::mem::take(&mut self.report);
         tracing::info!(
             route = %report.route,
+            decision = report.decision.as_ref().map_or("-", |d| d.outcome.as_str()),
             interrupted = report.interrupted,
             latency = %report.latency.summary(),
             "turn finished"
@@ -531,6 +606,7 @@ impl Controller {
     fn maybe_finish(&mut self, now: Instant) {
         if matches!(self.phase, Phase::Thinking | Phase::Speaking)
             && !self.pando_pending
+            && self.decision_pending.is_none()
             && self.outstanding.is_empty()
         {
             self.finish(now);
@@ -585,8 +661,61 @@ impl Controller {
         }
         match resolution {
             Resolution::Intent { intent, .. } => self.run_local(intent, now, fx),
-            // TODO(v0.2): refine `Unsure` with System One (`decide`); fail closed to Pando.
+            Resolution::Unsure { best, confidence } if self.decision_enabled => {
+                let req = DecideRequest {
+                    text,
+                    candidate: best,
+                    local_confidence: confidence,
+                };
+                self.decision_pending = Some(req.clone());
+                fx.push(Effect::Decide {
+                    turn: self.turn,
+                    req,
+                });
+            }
             Resolution::Unsure { .. } | Resolution::None => self.ask_pando(text, now, fx),
+        }
+        self.maybe_finish(now);
+    }
+
+    /// System One answered (or failed): run the confirmed intent, otherwise ask Pando.
+    fn on_decided(
+        &mut self,
+        req: DecideRequest,
+        result: DecisionResult,
+        now: Instant,
+        fx: &mut Vec<Effect>,
+    ) {
+        let (choice, p, detail) = match &result.verdict {
+            Verdict::Accept { key, p, .. } | Verdict::Reject { key, p, .. } => {
+                (Some(key.clone()), Some(*p), None)
+            }
+            Verdict::Unavailable { detail, .. } => (None, None, Some(detail.clone())),
+        };
+        tracing::info!(
+            text = %req.text,
+            candidate = ?req.candidate,
+            local = req.local_confidence,
+            decision = %result.summary(),
+            detail = detail.as_deref().unwrap_or(""),
+            "system one"
+        );
+        self.last_decision = Some(result.summary());
+        self.report.latency.decision_ms = Some(result.ms);
+        self.report.decision = Some(DecisionReport {
+            outcome: result.verdict.outcome().to_owned(),
+            candidate: crate::decision::intent_key(&req.candidate).to_owned(),
+            choice,
+            p,
+            ms: result.ms,
+            model: result.model.clone(),
+            detail,
+        });
+        match result.verdict {
+            Verdict::Accept { intent, .. } => self.run_local(intent, now, fx),
+            Verdict::Reject { .. } | Verdict::Unavailable { .. } => {
+                self.ask_pando(req.text, now, fx);
+            }
         }
         self.maybe_finish(now);
     }
@@ -1434,6 +1563,139 @@ mod tests {
         t.voice(0, VoiceEvent::SpeakingFinished(speaks(&fx)[0].1));
         let fx = t.utter("olvida esta conversación");
         assert!(fx.contains(&Effect::Reset), "{fx:?}");
+    }
+
+    fn decided(effects: &[Effect]) -> Option<(u64, DecideRequest)> {
+        effects.iter().find_map(|e| match e {
+            Effect::Decide { turn, req } => Some((*turn, req.clone())),
+            _ => None,
+        })
+    }
+
+    /// A controller with System One on and an app catalogue, so "abre fairfox" is `Unsure`.
+    fn with_decision() -> T {
+        let mut t = T::new();
+        t.c.set_decision(true);
+        if let Some(m) = t.c.memory.as_mut() {
+            m.set_known_apps(["firefox"]);
+        }
+        t
+    }
+
+    fn result(verdict: Verdict, ms: u64) -> DecisionResult {
+        DecisionResult {
+            verdict,
+            ms,
+            model: Some("tev1:0.8b".into()),
+        }
+    }
+
+    #[test]
+    fn unsure_asks_system_one_and_runs_the_confirmed_intent() {
+        let mut t = with_decision();
+        let fx = t.utter("abre fairfox");
+        let (turn, req) = decided(&fx).unwrap_or_else(|| panic!("no decide in {fx:?}"));
+        assert_eq!(req.candidate, Intent::LaunchApp("fairfox".into()));
+        assert!(asked(&fx).is_none());
+        assert_eq!(t.c.phase(), Phase::Thinking);
+        assert_eq!(t.c.mode(), Mode::Thinking);
+        // Nothing finishes while the decision is pending.
+        assert!(t.c.tick(t.now).is_empty());
+        let fx = t.ev(
+            70,
+            Event::Decided {
+                turn,
+                result: result(
+                    Verdict::Accept {
+                        intent: Intent::Hide,
+                        key: "hide".into(),
+                        p: 0.93,
+                    },
+                    70,
+                ),
+            },
+        );
+        assert!(fx.contains(&Effect::Hide), "{fx:?}");
+        assert!(asked(&fx).is_none());
+        assert_eq!(t.c.phase(), Phase::Idle);
+        assert_eq!(t.c.last_latency().decision_ms, Some(70));
+        assert!(
+            t.c.decision_label().contains("accepted hide"),
+            "{}",
+            t.c.decision_label()
+        );
+    }
+
+    #[test]
+    fn rejected_or_failed_decisions_go_to_pando() {
+        for verdict in [
+            Verdict::Reject {
+                key: "launch".into(),
+                p: 0.6,
+                reason: crate::decision::Reject::BelowFloor,
+            },
+            Verdict::Unavailable {
+                kind: "timeout".into(),
+                detail: "no answer within 600ms".into(),
+            },
+        ] {
+            let mut t = with_decision();
+            let (tx, mut rx) = oneshot::channel();
+            let fx = t.ev(
+                0,
+                Event::Ask {
+                    text: "abre fairfox".into(),
+                    silent: true,
+                    reply: Some(tx),
+                },
+            );
+            let (turn, _) = decided(&fx).unwrap_or_else(|| panic!("no decide in {fx:?}"));
+            // A decision of another turn is ignored.
+            let stale = t.ev(
+                5,
+                Event::Decided {
+                    turn: turn + 7,
+                    result: result(verdict.clone(), 5),
+                },
+            );
+            assert!(stale.is_empty());
+            let outcome = verdict.outcome();
+            let fx = t.ev(
+                600,
+                Event::Decided {
+                    turn,
+                    result: result(verdict, 600),
+                },
+            );
+            let (_, ask) = asked(&fx).unwrap_or_default();
+            assert_eq!(ask.text, "abre fairfox");
+            t.reply(10, ReplyEvent::Done);
+            let report = rx.try_recv().unwrap_or_else(|e| panic!("{e}"));
+            assert_eq!(report.route, "pando");
+            let d = report.decision.unwrap_or_default();
+            assert_eq!(d.outcome, outcome);
+            assert_eq!(d.candidate, "launch");
+            assert_eq!(report.latency.decision_ms, Some(600));
+        }
+    }
+
+    #[test]
+    fn decision_watchdog_and_disabled_fast_path() {
+        let mut t = with_decision();
+        let fx = t.utter("abre fairfox");
+        assert!(decided(&fx).is_some());
+        let now = t.at(DECIDE_WATCHDOG.as_millis() as u64);
+        let fx = t.c.tick(now);
+        assert_eq!(
+            asked(&fx).map(|(_, a)| a.text).as_deref(),
+            Some("abre fairfox")
+        );
+        // Off: unsure goes straight to Pando, as in v0.1.
+        let mut t = with_decision();
+        t.c.set_decision(false);
+        let fx = t.utter("abre fairfox");
+        assert!(decided(&fx).is_none());
+        assert!(asked(&fx).is_some());
     }
 
     #[test]

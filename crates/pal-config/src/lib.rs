@@ -183,6 +183,41 @@ impl Default for MemorySettings {
     }
 }
 
+/// Default hard deadline of one System One decision (config lookup included), in ms.
+pub const DEFAULT_DECISION_TIMEOUT_MS: u64 = 600;
+
+/// System One fast path for ambiguous utterances (`[decision]`, proposal §3.5).
+///
+/// When the local matcher is unsure, Pal asks Pando's decision model (System One,
+/// `GET /api/v1/config/decision-model` → `POST {base}/v1/systemone`) to classify the
+/// utterance into one of a few local intents. It fails closed: any error, timeout or low
+/// confidence sends the utterance to Pando as before. Read at daemon start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DecisionSettings {
+    /// Use System One when Pando exposes a decision model (or `base_url` is set).
+    pub enabled: bool,
+    /// Hard deadline of one decision in ms, config lookup included (clamped to 100–2000).
+    pub timeout_ms: u64,
+    /// Override of the System One base URL, e.g. `http://127.0.0.1:11434` for a local
+    /// Ollama (needed when Pando's provider is remote and its key is only stored in Pando).
+    /// `None` = Pando's `effectiveBaseURL`.
+    pub base_url: Option<String>,
+    /// Override of the decision model name (e.g. `tev1:0.8b`). `None` = Pando's model.
+    pub model: Option<String>,
+}
+
+impl Default for DecisionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            timeout_ms: DEFAULT_DECISION_TIMEOUT_MS,
+            base_url: None,
+            model: None,
+        }
+    }
+}
+
 /// Default hotkey help text: Pal does not grab keys itself, COSMIC runs `pal talk`.
 pub const DEFAULT_HOTKEY_HELP: &str =
     "COSMIC Settings > Keyboard > Custom shortcuts: add a shortcut that runs `pal talk`";
@@ -204,6 +239,8 @@ pub struct Config {
     pub context: ContextConfig,
     /// Fast memory.
     pub memory: MemorySettings,
+    /// System One fast path for ambiguous utterances.
+    pub decision: DecisionSettings,
     /// How to bind the talk hotkey (shown in settings and `pal status`).
     pub hotkey_help: String,
 }
@@ -217,6 +254,7 @@ impl Default for Config {
             model: None,
             context: ContextConfig::default(),
             memory: MemorySettings::default(),
+            decision: DecisionSettings::default(),
             hotkey_help: DEFAULT_HOTKEY_HELP.to_owned(),
         }
     }
@@ -318,6 +356,9 @@ mod tests {
         assert_eq!(c.voice.models_dir, None);
         assert!(c.memory.enabled);
         assert!(c.memory.log_utterances);
+        assert!(c.decision.enabled);
+        assert_eq!(c.decision.timeout_ms, DEFAULT_DECISION_TIMEOUT_MS);
+        assert_eq!(c.decision.base_url, None);
         assert_eq!(c.hotkey_help, DEFAULT_HOTKEY_HELP);
     }
 
@@ -357,6 +398,24 @@ mod tests {
         assert_eq!(c.voice.voice, "piper-es_MX-claude-high");
         assert_eq!(c.voice.language, "es");
         assert!(Config::parse("[voice]\nvoz = \"x\"\n", Path::new("x")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn decision_table() -> Result<(), ConfigError> {
+        let c = Config::parse(
+            "[decision]\nenabled = false\ntimeout_ms = 450\n\
+             base_url = \"http://127.0.0.1:11434\"\nmodel = \"tev1:0.8b\"\n",
+            Path::new("x"),
+        )?;
+        assert!(!c.decision.enabled);
+        assert_eq!(c.decision.timeout_ms, 450);
+        assert_eq!(
+            c.decision.base_url.as_deref(),
+            Some("http://127.0.0.1:11434")
+        );
+        assert_eq!(c.decision.model.as_deref(), Some("tev1:0.8b"));
+        assert!(Config::parse("[decision]\nfloor = 0.5\n", Path::new("x")).is_err());
         Ok(())
     }
 

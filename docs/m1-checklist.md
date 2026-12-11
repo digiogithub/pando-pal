@@ -107,3 +107,30 @@ resting or perched pose.
   rest of that reply is not spoken. A new question cancels a run still waiting there.
 - No voice barge-in (click/shortcut only); no wake word (Q7).
 - Pando's first sentence takes ~6 s on the local instance (asked to claude@pando, agentd #3622).
+
+## Settings window
+
+Added 2026-12-11. Run `pal daemon`, then `pal settings` (or tray → "Settings…"). Not yet
+seen on a real monitor: in the agent environment there was no output, so only start-up and
+IPC were verified.
+
+| # | Action | Expected |
+|---|---|---|
+| 1 | `pal settings`; then tray → "Settings…" | A "Pando Pal Settings" window with a nav bar (Appearance, Voice, Pando, Context, Memory, Hotkey, About). The terminal returns at once (detached). Closing the window leaves no `pal-settings` process. |
+| 2 | Appearance: pick each colour | The preview character changes colour at once. Save → the on-screen character changes colour without a restart; footer says `applied: colour`. Revert/Save are disabled when nothing changed. |
+| 3 | Voice page | `pando-stt` / `pando-tts` show "found at … (config/environment/next to pal/PATH)" or why not; models dir shown; voices = `piper-*` / `kokoro*` dirs. Change voice, language or the pause slider and Save → footer says a daemon restart is needed for voice; after restarting `pal daemon` the new voice/pause is used. |
+| 4 | Pando page | Status shows `online (vX)` (refreshes every 5 s). An endpoint without `http(s)://` is refused on Save. Empty endpoint = discovery, empty model = "Pando decides". Save → "restart needed … Pando". |
+| 5 | Context page: turn off "Send the focused window title", add `org.mozilla.firefox` to excluded apps, Save | Applies live (no restart): asking "¿en qué app estoy?" from Firefox sends no context. Remove it again → context returns. |
+| 6 | Memory page after "recuerda que mi proyecto principal es Pando" | The fact is listed; Delete removes it (`pal memory list` agrees). Export JSON writes `~/pando-pal-memory.json` (or the path typed). Shortcuts are listed read-only. |
+| 7 | Memory: turn off "Learn from what I say", Save | Footer says `learning paused`; applies live. |
+| 8 | Hotkey: "Copy command" | `pal talk` is on the clipboard (paste it in COSMIC's custom shortcut dialog). |
+| 9 | With the daemon stopped, change something and Save | `config.toml` is written; footer says the daemon was not notified and the change applies at the next start. Memory page says memory is unavailable. |
+| 10 | About | Version, licence, config path, daemon pid/uptime and voice/memory/overlay/tray status. |
+
+### Known limits (settings)
+
+- No file chooser for the export (a path field, default `~/pando-pal-memory.json`); no
+  import yet.
+- Shortcuts cannot be deleted from the window yet (IPC `forget` only removes facts).
+- Saving rewrites `config.toml` (comments are not preserved).
+

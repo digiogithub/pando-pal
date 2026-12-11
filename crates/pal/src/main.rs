@@ -3,11 +3,14 @@
 mod client;
 mod conversation;
 mod daemon;
+mod decision;
 mod director;
 mod doctor;
 mod ipc;
+mod reload;
 mod scene;
 mod services;
+mod settings;
 mod tray;
 
 use std::process::ExitCode;
@@ -41,8 +44,11 @@ enum Cmd {
     Show,
     /// Hide the companion.
     Hide,
-    /// Open the settings window.
+    /// Open the settings window (starts `pal-settings`, detached).
     Settings,
+    /// Tell the daemon to re-read config.toml (colour, context and pause learning apply
+    /// live; voice, Pando and memory on/off need a daemon restart).
+    ReloadConfig,
     /// Manage voice models.
     Models,
     /// Print the daemon state (exit code 3 when it is not running).
@@ -136,6 +142,7 @@ fn client(cmd: Command, json: bool) -> ExitCode {
                     println!("  voice      {}", s.voice);
                     println!("  pando      {}", s.pando);
                     println!("  memory     {}", s.memory);
+                    println!("  decision   {}", s.decision);
                     println!("  talk       {}", s.conversation);
                     if !s.last_transcript.is_empty() {
                         println!("  heard      {:?}", s.last_transcript);
@@ -204,6 +211,20 @@ fn print_turn(t: &TurnReport, json: bool) {
     if let Some(e) = &t.error {
         eprintln!("error    {e}");
     }
+    if let Some(d) = &t.decision {
+        let mut line = format!("{} (candidate {}", d.outcome, d.candidate);
+        if let Some(c) = &d.choice {
+            line.push_str(&format!(", chose {c}"));
+        }
+        if let Some(p) = d.p {
+            line.push_str(&format!(", p={p:.2}"));
+        }
+        line.push_str(&format!(", {} ms)", d.ms));
+        if let Some(why) = &d.detail {
+            line.push_str(&format!(": {why}"));
+        }
+        eprintln!("decision {line}");
+    }
     eprintln!("latency  {}", t.latency.summary());
 }
 
@@ -255,7 +276,14 @@ fn main() -> ExitCode {
                 false,
             )
         }
-        Cmd::Settings => not_implemented("settings"),
+        Cmd::Settings => match settings::spawn() {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("pal settings: {e}");
+                ExitCode::from(1)
+            }
+        },
+        Cmd::ReloadConfig => client_output(Command::ReloadConfig, false),
         Cmd::Models => not_implemented("models"),
     }
 }

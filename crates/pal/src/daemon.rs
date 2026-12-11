@@ -38,8 +38,10 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
 use crate::conversation::{self, Controller, Effect, Event, Focus};
+use crate::decision::{DecideRequest, Decider, DecisionResult, Verdict};
 use crate::director::{Action, Director, TICK_SECS};
 use crate::ipc::{self, Command, MAX_LINE_BYTES, Mode, Paths, Request, Response, State};
+use crate::reload::ReloadPlan;
 use crate::scene::{CharacterScene, SceneControl, SceneParams};
 use crate::services;
 use crate::tray::{self, TrayEvent, TrayHandle, TrayModel, palette_of};
@@ -64,6 +66,12 @@ enum Input {
         error: String,
     },
     Pando(PandoStatus),
+    /// System One decision of `turn`.
+    Decided {
+        turn: u64,
+        result: DecisionResult,
+    },
+    DecisionStatus(String),
     Shutdown,
 }
 
@@ -79,7 +87,15 @@ enum VoiceCmd {
 /// Commands for the Pando task (executed in order).
 #[derive(Debug)]
 enum PandoCmd {
-    Ask { turn: u64, ask: Ask },
+    Ask {
+        turn: u64,
+        ask: Ask,
+    },
+    /// System One decision (runs in its own task; never blocks the queue).
+    Decide {
+        turn: u64,
+        req: DecideRequest,
+    },
     Cancel,
     Reset,
 }
@@ -164,6 +180,7 @@ impl Core {
             conversation: self.conv.phase().as_str().to_owned(),
             last_transcript: self.conv.last_transcript().to_owned(),
             last_latency: self.conv.last_latency(),
+            decision: self.conv.decision_label(),
         }
     }
 
@@ -233,6 +250,21 @@ impl Core {
                             turn,
                             offline: true,
                             error: "pando task not running".to_owned(),
+                        });
+                    }
+                }
+                Effect::Decide { turn, req } => {
+                    if !self.pando(PandoCmd::Decide { turn, req }) {
+                        queue.push_back(Event::Decided {
+                            turn,
+                            result: DecisionResult {
+                                verdict: Verdict::Unavailable {
+                                    kind: "unreachable".to_owned(),
+                                    detail: "pando task not running".to_owned(),
+                                },
+                                ms: 0,
+                                model: None,
+                            },
                         });
                     }
                 }
@@ -327,6 +359,20 @@ impl Core {
                 });
                 defer_turn(rx, reply);
             }
+            Command::ReloadConfig => {
+                let resp = match self.reload_config() {
+                    Ok(summary) => {
+                        info!(%summary, "config reloaded");
+                        self.flush();
+                        Response::ok_with_text(self.snapshot(), summary)
+                    }
+                    Err(e) => {
+                        warn!("reload_config refused: {e}");
+                        Response::err(e)
+                    }
+                };
+                let _ = reply.send(resp);
+            }
             Command::Memory { op, key } => {
                 let resp = match self.conv.memory_command(&op, key.as_deref()) {
                     Ok(text) => Response::text(text),
@@ -386,7 +432,10 @@ impl Core {
                 let c: Colour = name.parse().map_err(|e| format!("{e}"))?;
                 self.set_colour(c);
             }
-            Command::Say { .. } | Command::Ask { .. } | Command::Memory { .. } => {
+            Command::Say { .. }
+            | Command::Ask { .. }
+            | Command::Memory { .. }
+            | Command::ReloadConfig => {
                 return Err(format!("{} is answered asynchronously", cmd.name()));
             }
         }
@@ -394,14 +443,54 @@ impl Core {
         Ok(self.snapshot())
     }
 
+    /// Re-reads `config.toml` (written by `pal-settings`) and applies what can change live.
+    /// A file that does not parse is refused and the running config is kept.
+    fn reload_config(&mut self) -> Result<String, String> {
+        let text = fs::read_to_string(&self.config_path)
+            .map_err(|e| format!("{}: {e}", self.config_path.display()))?;
+        let new = Config::parse(&text, &self.config_path).map_err(|e| e.to_string())?;
+        let plan = ReloadPlan::new(&self.config, &new);
+        if let Some(on) = plan.logging {
+            self.conv.set_memory_logging(on);
+        }
+        // Live fields take the new values; restart-only fields keep describing what runs.
+        self.config.context = new.context.clone();
+        self.config.memory.log_utterances = new.memory.log_utterances;
+        self.config.hotkey_help.clone_from(&new.hotkey_help);
+        self.config.colour = new.colour;
+        if plan.colour.is_some() {
+            self.apply_palette(new.colour);
+        }
+        Ok(plan.summary())
+    }
+
     /// Live colour change, persisted to `config.toml`.
     fn set_colour(&mut self, c: Colour) {
         if self.config.colour != c {
             self.config.colour = c;
-            if let Err(e) = self.config.save(&self.config_path) {
+            if let Err(e) = self.save_colour(c) {
                 warn!("colour changed but not saved: {e}");
             }
         }
+        self.apply_palette(c);
+    }
+
+    /// Persists only the colour: the file may hold restart-only changes (from settings) that
+    /// the running config does not have yet, so it is read back rather than overwritten.
+    fn save_colour(&self, c: Colour) -> Result<(), pal_config::ConfigError> {
+        let mut on_disk = match fs::read_to_string(&self.config_path) {
+            Ok(text) => Config::parse(&text, &self.config_path).unwrap_or_else(|e| {
+                warn!("{e}; saving the running config");
+                self.config.clone()
+            }),
+            Err(_) => self.config.clone(),
+        };
+        on_disk.colour = c;
+        on_disk.save(&self.config_path)
+    }
+
+    /// Pushes the palette of `c` to the overlay.
+    fn apply_palette(&self, c: Colour) {
         if let Some(o) = &self.overlay
             && let Some(mut p) = o.scene.get()
         {
@@ -652,6 +741,7 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
         Err(e) => warn!("fast memory unavailable: {e}"),
     }
     let mut conv = Controller::new(memory, Box::new(services::SystemPorts));
+    conv.set_decision(config.decision.enabled);
     let (voice_tx, voice_task) = match start_voice(&config, &tx) {
         Ok((vtx, task)) => (Some(vtx), Some(task)),
         Err(e) => {
@@ -663,6 +753,7 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     let (pando_tx, pando_rx) = mpsc::unbounded_channel();
     let pando_task = tokio::spawn(pando_loop(
         services::pando_config(&config),
+        Decider::new(config.decision.clone()),
         pando_rx,
         tx.clone(),
     ));
@@ -767,9 +858,11 @@ fn start_voice(
 /// director tagged with its turn, status changes forwarded.
 async fn pando_loop(
     cfg: pal_pando::PandoConfig,
+    decider: Decider,
     mut rx: mpsc::UnboundedReceiver<PandoCmd>,
     tx: mpsc::UnboundedSender<Input>,
 ) {
+    let decider = Arc::new(decider);
     let conv = match pal_pando::Conversation::connect(cfg).await {
         Ok(c) => c,
         Err(e) => {
@@ -779,17 +872,43 @@ async fn pando_loop(
                 reason: reason.clone(),
             }));
             while let Some(cmd) = rx.recv().await {
-                if let PandoCmd::Ask { turn, .. } = cmd {
-                    let _ = tx.send(Input::AskFailed {
-                        turn,
-                        offline: true,
-                        error: reason.clone(),
-                    });
+                match cmd {
+                    PandoCmd::Ask { turn, .. } => {
+                        let _ = tx.send(Input::AskFailed {
+                            turn,
+                            offline: true,
+                            error: reason.clone(),
+                        });
+                    }
+                    // A `[decision] base_url` override may still answer without Pando.
+                    PandoCmd::Decide { turn, req } => {
+                        let r = reason.clone();
+                        spawn_decision(&decider, &tx, turn, req, move || async move { Err(r) });
+                    }
+                    PandoCmd::Cancel | PandoCmd::Reset => {}
                 }
             }
             return;
         }
     };
+    if decider.enabled() {
+        let (d, c, dtx) = (decider.clone(), conv.clone(), tx.clone());
+        tokio::spawn(async move {
+            let status = d.refresh(|| fetch_decision_config(c)).await;
+            info!(%status, "system one");
+            let ready = status.starts_with("ready");
+            let _ = dtx.send(Input::DecisionStatus(status));
+            if ready {
+                // Loads a local model (Ollama keep_alive) before the first real turn.
+                match d.warm_up().await {
+                    Ok(t) => info!(ms = t.as_millis(), "system one warm-up"),
+                    Err(e) => warn!("system one warm-up failed: {e}"),
+                }
+            }
+        });
+    } else {
+        let _ = tx.send(Input::DecisionStatus("off (disabled in config)".to_owned()));
+    }
     let mut watch = conv.status_watch();
     let _ = tx.send(Input::Pando(watch.current()));
     let stx = tx.clone();
@@ -824,6 +943,10 @@ async fn pando_loop(
                     });
                 }
             },
+            PandoCmd::Decide { turn, req } => {
+                let c = conv.clone();
+                spawn_decision(&decider, &tx, turn, req, move || fetch_decision_config(c));
+            }
             PandoCmd::Cancel => conv.cancel().await,
             PandoCmd::Reset => {
                 if let Err(e) = conv.reset().await {
@@ -834,6 +957,34 @@ async fn pando_loop(
     }
     conv.cancel().await;
     watcher.abort();
+}
+
+/// Pando's decision-model config, for [`Decider`].
+async fn fetch_decision_config(
+    conv: pal_pando::Conversation,
+) -> std::result::Result<pal_pando::DecisionModelConfig, String> {
+    conv.decision_model_config()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Runs one System One decision in its own task and reports it to the director.
+fn spawn_decision<F, Fut>(
+    decider: &Arc<Decider>,
+    tx: &mpsc::UnboundedSender<Input>,
+    turn: u64,
+    req: DecideRequest,
+    fetch: F,
+) where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = std::result::Result<pal_pando::DecisionModelConfig, String>>
+        + Send,
+{
+    let (d, tx) = (decider.clone(), tx.clone());
+    tokio::spawn(async move {
+        let result = d.decide(&req, fetch).await;
+        let _ = tx.send(Input::Decided { turn, result });
+    });
 }
 
 /// The single task that owns [`Core`]. Ticks at 60 Hz only while the director needs it.
@@ -869,7 +1020,15 @@ async fn director_loop(
                         core.converse(Event::AskFailed { turn, offline, error });
                     }
                     Input::Pando(s) => core.converse(Event::Pando(s)),
+                    Input::Decided { turn, result } => {
+                        core.converse(Event::Decided { turn, result });
+                    }
+                    Input::DecisionStatus(s) => core.converse(Event::DecisionStatus(s)),
                     Input::Tray(TrayEvent::Status(s)) => core.tray_status = s,
+                    Input::Tray(TrayEvent::Settings) => match crate::settings::spawn() {
+                        Ok(path) => info!(path = %path.display(), "tray: settings opened"),
+                        Err(e) => warn!("tray: cannot open settings: {e}"),
+                    },
                     Input::Tray(TrayEvent::Quit) => {
                         info!("tray: quit");
                         let _ = quit.send(true);
@@ -879,7 +1038,9 @@ async fn director_loop(
                             TrayEvent::ToggleVisible => Command::Toggle,
                             TrayEvent::Talk => Command::Talk,
                             TrayEvent::Colour(c) => Command::Colour { name: c.as_str().to_owned() },
-                            TrayEvent::Quit | TrayEvent::Status(_) => Command::Status,
+                            TrayEvent::Quit | TrayEvent::Settings | TrayEvent::Status(_) => {
+                                Command::Status
+                            }
                         };
                         info!(cmd = cmd.name(), "tray action");
                         if let Err(e) = core.apply(&cmd) {

@@ -1,0 +1,597 @@
+//! Pure view-model of the settings window: the editable form, its mapping to and from
+//! [`Config`], what needs a daemon restart, worker/model lookups for display, and the memory
+//! export parsed for the Memory page. No UI types here, so it is unit-tested.
+
+use std::path::{Path, PathBuf};
+
+use pal_config::{Colour, Config};
+use serde_json::Value;
+
+/// End-of-speech slider range and step (milliseconds); the daemon clamps to 200..=5000 too.
+pub const EOS_MIN_MS: u64 = 200;
+pub const EOS_MAX_MS: u64 = 3000;
+pub const EOS_STEP_MS: u64 = 50;
+
+/// Languages offered (STT, TTS normalisation, memory).
+pub const LANGUAGES: [(&str, &str); 2] = [("es", "Español"), ("en", "English")];
+
+/// Command a COSMIC custom shortcut should run.
+pub const TALK_COMMAND: &str = "pal talk";
+
+/// Display label of a colour.
+pub fn colour_label(c: Colour) -> &'static str {
+    match c {
+        Colour::Alamo => "Álamo",
+        Colour::Coral => "Coral",
+        Colour::Menta => "Menta",
+        Colour::Cielo => "Cielo",
+        Colour::Lila => "Lila",
+        Colour::Grafito => "Grafito",
+    }
+}
+
+/// The editable settings. Free-text fields keep what the user typed; [`Form::apply`]
+/// validates and normalises them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Form {
+    pub colour: Colour,
+    pub voice: String,
+    pub language: String,
+    pub end_of_speech_ms: u64,
+    /// Empty = discovery.
+    pub endpoint: String,
+    /// Empty = Pando decides.
+    pub model: String,
+    pub send_title: bool,
+    pub exclude_apps: Vec<String>,
+    /// `memory.log_utterances` (false = learning paused).
+    pub log_utterances: bool,
+}
+
+/// Why the form cannot be saved.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FormError {
+    #[error("Pando endpoint must start with http:// or https:// (or be empty for discovery)")]
+    Endpoint,
+    #[error("voice cannot be empty")]
+    Voice,
+}
+
+impl Form {
+    pub fn from_config(c: &Config) -> Self {
+        Self {
+            colour: c.colour,
+            voice: c.voice.voice.clone(),
+            language: c.voice.language.clone(),
+            end_of_speech_ms: c.voice.end_of_speech_ms,
+            endpoint: c.pando_endpoint.clone().unwrap_or_default(),
+            model: c.model.clone().unwrap_or_default(),
+            send_title: c.context.send_title,
+            exclude_apps: c.context.exclude_apps.clone(),
+            log_utterances: c.memory.log_utterances,
+        }
+    }
+
+    /// `base` with the form applied (fields the form does not show are kept).
+    pub fn apply(&self, base: &Config) -> Result<Config, FormError> {
+        let endpoint = self.endpoint.trim();
+        if !endpoint.is_empty()
+            && !(endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+        {
+            return Err(FormError::Endpoint);
+        }
+        let voice = self.voice.trim();
+        if voice.is_empty() {
+            return Err(FormError::Voice);
+        }
+        let mut c = base.clone();
+        c.colour = self.colour;
+        c.voice.voice = voice.to_owned();
+        c.voice.language = self.language.trim().to_owned();
+        c.voice.end_of_speech_ms = self.end_of_speech_ms.clamp(EOS_MIN_MS, EOS_MAX_MS);
+        c.pando_endpoint = non_empty(endpoint);
+        c.model = non_empty(self.model.trim());
+        c.context.send_title = self.send_title;
+        c.context.exclude_apps = normalise_apps(&self.exclude_apps);
+        c.memory.log_utterances = self.log_utterances;
+        Ok(c)
+    }
+
+    /// Adds an app id to the exclusion list (trimmed, no duplicates). False if nothing added.
+    pub fn add_excluded(&mut self, app_id: &str) -> bool {
+        let id = app_id.trim();
+        if id.is_empty() || self.exclude_apps.iter().any(|a| a == id) {
+            return false;
+        }
+        self.exclude_apps.push(id.to_owned());
+        true
+    }
+
+    pub fn remove_excluded(&mut self, index: usize) {
+        if index < self.exclude_apps.len() {
+            self.exclude_apps.remove(index);
+        }
+    }
+
+    /// Slider value snapped to the step and range.
+    pub fn set_end_of_speech(&mut self, ms: f64) {
+        let snapped = (ms / EOS_STEP_MS as f64).round() as u64 * EOS_STEP_MS;
+        self.end_of_speech_ms = snapped.clamp(EOS_MIN_MS, EOS_MAX_MS);
+    }
+}
+
+fn non_empty(s: &str) -> Option<String> {
+    (!s.is_empty()).then(|| s.to_owned())
+}
+
+fn normalise_apps(apps: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for a in apps.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        if !out.iter().any(|o| o == a) {
+            out.push(a.to_owned());
+        }
+    }
+    out
+}
+
+/// Sections of `new` that the daemon only picks up after a restart (mirrors `pal`'s
+/// `reload_config`: colour, context and pause learning are live).
+pub fn restart_needed(saved: &Config, new: &Config) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if saved.voice != new.voice {
+        out.push("voice");
+    }
+    if saved.pando_endpoint != new.pando_endpoint || saved.model != new.model {
+        out.push("Pando");
+    }
+    if saved.memory.enabled != new.memory.enabled {
+        out.push("memory on/off");
+    }
+    if saved.decision != new.decision {
+        out.push("decision");
+    }
+    out
+}
+
+// --- lookups shown read-only ----------------------------------------------------------------
+
+/// Environment overrides of the worker binaries (same as `pal`).
+pub const STT_ENV: &str = "PANDO_PAL_STT_WORKER";
+pub const TTS_ENV: &str = "PANDO_PAL_TTS_WORKER";
+
+/// Where a worker was found, for display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkerInfo {
+    Found { path: PathBuf, how: &'static str },
+    Missing(String),
+}
+
+impl WorkerInfo {
+    pub fn label(&self) -> String {
+        match self {
+            WorkerInfo::Found { path, how } => format!("found at {} ({how})", path.display()),
+            WorkerInfo::Missing(why) => why.clone(),
+        }
+    }
+}
+
+/// Same order as the daemon: config → `$env` → next to the executable → `PATH`.
+pub fn locate_worker(
+    configured: Option<&Path>,
+    name: &str,
+    env_value: Option<PathBuf>,
+    exe_dir: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+) -> WorkerInfo {
+    if let Some(p) = configured {
+        return if p.is_file() {
+            WorkerInfo::Found {
+                path: p.to_path_buf(),
+                how: "config",
+            }
+        } else {
+            WorkerInfo::Missing(format!("configured path {} not found", p.display()))
+        };
+    }
+    if let Some(p) = env_value.filter(|p| p.is_file()) {
+        return WorkerInfo::Found {
+            path: p,
+            how: "environment",
+        };
+    }
+    if let Some(p) = exe_dir.map(|d| d.join(name)).filter(|p| p.is_file()) {
+        return WorkerInfo::Found {
+            path: p,
+            how: "next to pal",
+        };
+    }
+    if let Some(p) = path_var
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+    {
+        return WorkerInfo::Found {
+            path: p,
+            how: "PATH",
+        };
+    }
+    WorkerInfo::Missing(format!(
+        "{name} not found (config, environment, next to pal, PATH)"
+    ))
+}
+
+/// [`locate_worker`] with the real environment.
+pub fn locate_worker_env(configured: Option<&Path>, name: &str, env: &str) -> WorkerInfo {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf));
+    locate_worker(
+        configured,
+        name,
+        std::env::var_os(env).map(PathBuf::from),
+        exe_dir.as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    )
+}
+
+/// Models dir, same rule as the daemon: config → `~/.local/share/pando-pal/models` →
+/// pando-assistant's models dir when ours does not exist.
+pub fn models_dir(configured: Option<&Path>) -> PathBuf {
+    if let Some(p) = configured {
+        return p.to_path_buf();
+    }
+    let ours = directories::ProjectDirs::from("", "", "pando-pal")
+        .map(|d| d.data_dir().join("models"))
+        .unwrap_or_else(|| PathBuf::from("models"));
+    if ours.is_dir() {
+        return ours;
+    }
+    let assistant = [
+        directories::ProjectDirs::from("", "", "pando-assistant")
+            .map(|d| d.data_dir().join("models")),
+        directories::BaseDirs::new()
+            .map(|b| b.home_dir().join(".local/share/pando-assistant/models")),
+    ];
+    assistant
+        .into_iter()
+        .flatten()
+        .find(|p| p.is_dir())
+        .unwrap_or(ours)
+}
+
+/// TTS voices in `dir`: sub-directories named `piper-*` or `kokoro*`, sorted. `current` is
+/// always included (it may be configured but not downloaded yet).
+pub fn list_voices(dir: &Path, current: &str) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| n.starts_with("piper-") || n.starts_with("kokoro"))
+        .collect();
+    if !current.is_empty() && !out.iter().any(|v| v == current) {
+        out.push(current.to_owned());
+    }
+    out.sort();
+    out
+}
+
+/// `~/x` → `$HOME/x`; anything else unchanged.
+pub fn expand_home(path: &str) -> PathBuf {
+    let path = path.trim();
+    match (path.strip_prefix("~/"), directories::BaseDirs::new()) {
+        (Some(rest), Some(b)) => b.home_dir().join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// Default export file.
+pub const DEFAULT_EXPORT: &str = "~/pando-pal-memory.json";
+
+// --- memory page ----------------------------------------------------------------------------
+
+/// One fact row (aliases are facts of kind `alias`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FactRow {
+    pub id: i64,
+    pub kind: String,
+    pub key: String,
+    pub value: String,
+    pub source: String,
+}
+
+impl FactRow {
+    pub fn label(&self) -> String {
+        if self.key.is_empty() || self.key == self.value {
+            self.value.clone()
+        } else {
+            format!("{} = {}", self.key, self.value)
+        }
+    }
+}
+
+/// One shortcut row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortcutRow {
+    pub id: i64,
+    pub phrase: String,
+    pub action: String,
+    pub uses: u64,
+    pub enabled: bool,
+}
+
+/// What the Memory page shows, parsed from `pal memory export` JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MemoryView {
+    pub facts: Vec<FactRow>,
+    pub aliases: Vec<FactRow>,
+    pub shortcuts: Vec<ShortcutRow>,
+}
+
+impl MemoryView {
+    /// Parses the export (`{"format","version","facts":[..],"shortcuts":[..]}`). Unknown
+    /// fields are ignored so a newer daemon still works.
+    pub fn from_export(json: &str) -> Result<Self, String> {
+        let v: Value = serde_json::from_str(json).map_err(|e| format!("bad export: {e}"))?;
+        let s = |x: &Value, k: &str| x.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        let mut view = Self::default();
+        for f in v
+            .get("facts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let row = FactRow {
+                id: f.get("id").and_then(Value::as_i64).unwrap_or(0),
+                kind: s(f, "kind"),
+                key: s(f, "key"),
+                value: s(f, "value"),
+                source: s(f, "source"),
+            };
+            if row.kind == "alias" {
+                view.aliases.push(row);
+            } else {
+                view.facts.push(row);
+            }
+        }
+        for sc in v
+            .get("shortcuts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            view.shortcuts.push(ShortcutRow {
+                id: sc.get("id").and_then(Value::as_i64).unwrap_or(0),
+                phrase: s(sc, "phrase"),
+                action: sc.get("action").map(action_label).unwrap_or_default(),
+                uses: sc.get("uses").and_then(Value::as_u64).unwrap_or(0),
+                enabled: sc.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            });
+        }
+        Ok(view)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.facts.is_empty() && self.aliases.is_empty() && self.shortcuts.is_empty()
+    }
+}
+
+/// Label of a shortcut action as serialised by pal-memory (`{"kind":"launch_app","args":
+/// "firefox"}` → `launch_app: firefox`).
+fn action_label(v: &Value) -> String {
+    let kind = v.get("kind").and_then(Value::as_str);
+    match (kind, v.get("args")) {
+        (Some(k), Some(Value::String(a))) => format!("{k}: {a}"),
+        (Some(k), Some(a)) => format!("{k}: {a}"),
+        (Some(k), None) => k.to_owned(),
+        _ => v.to_string(),
+    }
+}
+
+/// `forget` key for one fact (`#<id>`).
+pub fn forget_key(id: i64) -> String {
+    format!("#{id}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn form_roundtrip_keeps_config() -> Result<(), FormError> {
+        let c = Config::default();
+        let f = Form::from_config(&c);
+        assert_eq!(f.endpoint, "");
+        assert_eq!(f.model, "");
+        assert_eq!(f.apply(&c)?, c);
+        Ok(())
+    }
+
+    #[test]
+    fn form_maps_every_field() -> Result<(), FormError> {
+        let base = Config::default();
+        let mut f = Form::from_config(&base);
+        f.colour = Colour::Lila;
+        f.voice = " piper-es_MX-ald-medium ".to_owned();
+        f.language = "en".to_owned();
+        f.set_end_of_speech(812.0);
+        f.endpoint = " http://127.0.0.1:8765 ".to_owned();
+        f.model = "claude-haiku".to_owned();
+        f.send_title = false;
+        assert!(f.add_excluded(" org.keepassxc.KeePassXC "));
+        assert!(!f.add_excluded("org.keepassxc.KeePassXC"));
+        assert!(!f.add_excluded("  "));
+        f.log_utterances = false;
+        let c = f.apply(&base)?;
+        assert_eq!(c.colour, Colour::Lila);
+        assert_eq!(c.voice.voice, "piper-es_MX-ald-medium");
+        assert_eq!(c.voice.language, "en");
+        assert_eq!(c.voice.end_of_speech_ms, 800);
+        assert_eq!(c.pando_endpoint.as_deref(), Some("http://127.0.0.1:8765"));
+        assert_eq!(c.model.as_deref(), Some("claude-haiku"));
+        assert!(!c.context.send_title);
+        assert_eq!(c.context.exclude_apps, vec!["org.keepassxc.KeePassXC"]);
+        assert!(!c.memory.log_utterances);
+        // Untouched fields survive.
+        assert_eq!(c.voice.stt_worker, base.voice.stt_worker);
+        assert_eq!(c.hotkey_help, base.hotkey_help);
+        assert!(c.memory.enabled);
+        // Back to defaults: empty endpoint/model mean discovery / Pando decides.
+        f.endpoint = "  ".to_owned();
+        f.model = String::new();
+        f.remove_excluded(0);
+        f.remove_excluded(5);
+        let c = f.apply(&base)?;
+        assert_eq!(c.pando_endpoint, None);
+        assert_eq!(c.model, None);
+        assert!(c.context.exclude_apps.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn form_validation() {
+        let base = Config::default();
+        let mut f = Form::from_config(&base);
+        f.endpoint = "localhost:8765".to_owned();
+        assert_eq!(f.apply(&base), Err(FormError::Endpoint));
+        f.endpoint = "https://x".to_owned();
+        f.voice = " ".to_owned();
+        assert_eq!(f.apply(&base), Err(FormError::Voice));
+    }
+
+    #[test]
+    fn end_of_speech_snaps_and_clamps() {
+        let mut f = Form::from_config(&Config::default());
+        f.set_end_of_speech(0.0);
+        assert_eq!(f.end_of_speech_ms, EOS_MIN_MS);
+        f.set_end_of_speech(99_999.0);
+        assert_eq!(f.end_of_speech_ms, EOS_MAX_MS);
+        f.set_end_of_speech(624.0);
+        assert_eq!(f.end_of_speech_ms, 600);
+    }
+
+    #[test]
+    fn restart_rules() {
+        let a = Config::default();
+        let mut b = a.clone();
+        b.colour = Colour::Coral;
+        b.context.send_title = false;
+        b.memory.log_utterances = false;
+        assert!(restart_needed(&a, &b).is_empty());
+        b.voice.language = "en".to_owned();
+        b.model = Some("m".to_owned());
+        assert_eq!(restart_needed(&a, &b), vec!["voice", "Pando"]);
+    }
+
+    #[test]
+    fn worker_lookup_order() -> Result<(), Box<dyn std::error::Error>> {
+        let exe = tempfile::tempdir()?;
+        let path = tempfile::tempdir()?;
+        let path_var = std::env::join_paths([path.path()])?;
+        let lookup = |configured: Option<&Path>, env: Option<PathBuf>| {
+            locate_worker(
+                configured,
+                "pando-stt",
+                env,
+                Some(exe.path()),
+                Some(path_var.as_os_str()),
+            )
+        };
+        assert!(matches!(lookup(None, None), WorkerInfo::Missing(_)));
+        std::fs::write(path.path().join("pando-stt"), "")?;
+        assert!(matches!(
+            lookup(None, None),
+            WorkerInfo::Found { how: "PATH", .. }
+        ));
+        std::fs::write(exe.path().join("pando-stt"), "")?;
+        assert!(matches!(
+            lookup(None, None),
+            WorkerInfo::Found {
+                how: "next to pal",
+                ..
+            }
+        ));
+        let env_bin = path.path().join("pando-stt");
+        assert!(matches!(
+            lookup(None, Some(env_bin.clone())),
+            WorkerInfo::Found {
+                how: "environment",
+                ..
+            }
+        ));
+        let missing = exe.path().join("nope");
+        let info = lookup(Some(&missing), Some(env_bin));
+        assert!(info.label().contains("not found"));
+        Ok(())
+    }
+
+    #[test]
+    fn voices_from_models_dir() -> Result<(), Box<dyn std::error::Error>> {
+        let d = tempfile::tempdir()?;
+        for n in [
+            "piper-es_MX-ald-medium",
+            "piper-es_ES-davefx-medium",
+            "kokoro-v1",
+            "silero-vad-v5",
+        ] {
+            std::fs::create_dir(d.path().join(n))?;
+        }
+        std::fs::write(d.path().join("piper-file"), "")?;
+        assert_eq!(
+            list_voices(d.path(), "piper-es_ES-davefx-medium"),
+            vec![
+                "kokoro-v1",
+                "piper-es_ES-davefx-medium",
+                "piper-es_MX-ald-medium"
+            ]
+        );
+        assert!(list_voices(d.path(), "piper-x").contains(&"piper-x".to_owned()));
+        assert_eq!(
+            list_voices(&d.path().join("missing"), ""),
+            Vec::<String>::new()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn memory_export_parses() -> Result<(), String> {
+        let json = r#"{"format":"pando-pal-memory","version":1,
+            "facts":[
+              {"id":1,"kind":"fact","key":"proyecto principal","value":"mi proyecto principal es Pando","source":"explicit","confidence":1.0,"uses":0,"created":0},
+              {"id":2,"kind":"alias","key":"el cuaderno","value":"obsidian","source":"explicit","confidence":1.0,"created":0,"extra":true}
+            ],
+            "shortcuts":[
+              {"id":5,"phrase":"estado","trigger":"estado","action":{"kind":"canned_prompt","args":"estado de los agentes"},"uses":3,"enabled":false,"created":0}
+            ]}"#;
+        let v = MemoryView::from_export(json)?;
+        assert_eq!(v.facts.len(), 1);
+        assert_eq!(v.facts[0].id, 1);
+        assert_eq!(
+            v.facts[0].label(),
+            "proyecto principal = mi proyecto principal es Pando"
+        );
+        assert_eq!(v.aliases.len(), 1);
+        assert_eq!(v.aliases[0].label(), "el cuaderno = obsidian");
+        assert_eq!(v.shortcuts.len(), 1);
+        assert_eq!(
+            v.shortcuts[0].action,
+            "canned_prompt: estado de los agentes"
+        );
+        assert!(!v.shortcuts[0].enabled);
+        assert_eq!(v.shortcuts[0].uses, 3);
+        assert!(MemoryView::from_export("{}")?.is_empty());
+        assert!(MemoryView::from_export("nope").is_err());
+        assert_eq!(forget_key(7), "#7");
+        Ok(())
+    }
+
+    #[test]
+    fn home_expansion() {
+        let p = expand_home("~/a/b.json");
+        assert!(p.ends_with("a/b.json"));
+        assert!(!p.starts_with("~"));
+        assert_eq!(expand_home("/tmp/x.json"), PathBuf::from("/tmp/x.json"));
+    }
+}

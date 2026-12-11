@@ -110,7 +110,56 @@ synonyms) or, for "ponte de color X" with an unknown X, the spoken words. Slot v
 `gtk-launch <id>` as argv, never via a shell.
 
 Spanish first, English second. No shell commands (Q8). `Unsure` may be refined by System One
-(`decide`) in `pal`; fail-closed → send to Pando.
+(`decide`) in `pal`; fail-closed → send to Pando (see "System One fast path").
+
+## System One fast path (in `pal`, `crates/pal/src/decision.rs`, 2026-12-11)
+
+`Resolution::Unsure { best, confidence }` → controller emits `Effect::Decide { turn, req }`
+(phase `Thinking`) → the Pando task runs `Decider::decide` in its own tokio task →
+`Event::Decided { turn, result }` → run the confirmed intent locally, otherwise ask Pando with
+the original text. Stale turns are ignored; a 3 s controller watchdog (`DECIDE_WATCHDOG`) also
+falls back to Pando.
+
+- Endpoint: `GET /api/v1/config/decision-model` through `pal-pando`
+  (`Conversation::decision_model_config`, no reconnect wait), cached 60 s (failures 10 s).
+  URL `{effectiveBaseURL}/v1/systemone`, model from Pando. Pando never returns the API key
+  (`apiKeySet` + masked form only): a remote provider (`custom`/`typesafe`) with a key set
+  works only if the key is also in `PANDO_DECISION_API_KEY` (or
+  `PANDO_DECISION_MODEL_API_KEY`); otherwise status `unavailable: … key is only stored in
+  Pando`. Pal override for that case: `[decision] base_url` (+ `model`) pointing at a local
+  Ollama (≥ 0.35, e.g. `http://127.0.0.1:11434`, `tev1:0.8b`); with both set Pando is not
+  consulted (works with Pando offline). Ollama `keep_alive` (30m) only for local endpoints;
+  one warm-up call at daemon start.
+- Wire format and validation: `decide::protocol` / `SystemOneClient` (pinned git dep), HTTP
+  via a small `reqwest` transport (no redirects, no retries, 1 MiB response cap, key never
+  logged). `state` = `{"utterance": …, "language": "es"}`.
+- Questions: `intent` (choice, ordered): `show, hide, sleep, colour, stop, repeat, mute,
+  unmute, time, new_conversation`, then the candidate's key when it carries a slot (`launch`,
+  `remember`, `forget`, `alias`, `shortcut`, `canned_prompt`, described with its slot), then
+  `pando` ("anything else"). When the candidate is a colour change, a second `colour`
+  question over the six palettes + `other`.
+- Slots never come from the model except the palette name: app names, fact text, aliases and
+  shortcuts come from the matcher's candidate, so System One can only confirm those intents.
+  Choosing a slot intent the candidate does not carry → `no_slot` → Pando.
+- Policy (fail closed): `p` = minimum p(top) over the questions used (ADR 0009 of
+  pando-assistant); invalid/missing probability = 0. Floors: 0.75 built-ins
+  (`decide` `FLOORS.execute`), 0.85 app launch, **0.9 learning intents** (remember, forget,
+  alias, shortcut: they write memory, so they need the matcher's exact pattern as candidate
+  *and* a very confident model). Any error, `pando` choice, below floor, or the hard deadline
+  (`[decision] timeout_ms`, default 600, clamped 100–2000, config lookup included) → Pando.
+- Observability: `TurnReport.decision` (`outcome` = `accepted|below_floor|declined|no_slot|
+  timeout|unavailable|error`, candidate, choice, p, ms, model, detail),
+  `Latency.decision_ms`, `State.decision` (`ready (<model>)`, `off …`,
+  `unavailable: <reason>`, plus `last: <outcome> <key> p=… <ms> ms`). `pal ask` prints a
+  `decision` line; `pal status` a `decision` row.
+- Real check (2026-12-11, local Pando v1.6.0): Pando's decision model is `custom` (remote
+  gateway) with the key stored in Pando → `unavailable` by default. With the Ollama override
+  (`tev1:0.8b`, warm-up 957 ms): "esconde te" → accepted hide p=0.92 in 93 ms (turn 99 ms);
+  "muestra te" → accepted show p=0.88 in 78 ms; "que ora es" → declined (`pando` p=0.60) in
+  79 ms → Pando. "ponte de colro menta" is `None` for the matcher (went to Pando without a
+  decision) and "ponte de color mentta" is a confident `SetColour("mentta")` (spoken "No
+  conozco el color mentta"), so the palette question never ran: see open issues in the
+  matcher (non-palette colour should be `Unsure`).
 
 ## Conversation controller (in `pal`)
 
