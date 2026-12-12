@@ -67,7 +67,8 @@ jobs:
           deb=$(ls pando-pal_*_amd64.deb)
           img=$(ls pando-pal_*_x86_64.AppImage)
           dpkg-deb -I "$deb"
-          dpkg-deb -c "$deb" | grep -q 'usr/share/doc/pando-pal/THIRD-PARTY-LICENSES.txt'
+          # No `grep -q`: it closes the pipe early and dpkg-deb fails under pipefail.
+          dpkg-deb -c "$deb" | grep 'usr/share/doc/pando-pal/THIRD-PARTY-LICENSES.txt'
           # Installs with the declared dependencies only, and both packages run.
           sudo apt-get install -y --no-install-recommends "./$deb"
           pal --version
