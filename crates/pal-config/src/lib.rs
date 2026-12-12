@@ -238,6 +238,61 @@ impl Default for DecisionSettings {
     }
 }
 
+/// One folder Pal can run `pando serve` in (`[[pando_serve.folders]]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PandoFolder {
+    /// Name shown in the settings window, the tray and `pal folder`.
+    pub name: String,
+    /// Absolute path. Pando reads the folder's own config (`.pando.toml`) on top of the
+    /// user's global one, and keeps its data in `<path>/.pando`.
+    pub path: PathBuf,
+}
+
+/// The `pando serve` Pal runs itself (`[pando_serve]`).
+///
+/// With an `active` folder, the daemon starts `pando serve` there, talks only to that server
+/// and stops it when the folder changes or Pal quits. Without one, Pal uses
+/// `pando_endpoint` or finds a running Pando, and starts nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PandoServeSettings {
+    /// Path of the folder in use (normally one of `folders`). `None` = Pal starts no server.
+    pub active: Option<PathBuf>,
+    /// `pando` binary. `None` = `PATH`, then `~/bin`, `~/.local/bin`, `/usr/local/bin`.
+    pub command: Option<PathBuf>,
+    /// The folders to choose from.
+    pub folders: Vec<PandoFolder>,
+}
+
+impl PandoServeSettings {
+    /// Finds a folder by name (case-insensitive) or by path.
+    pub fn find(&self, key: &str) -> Option<&PandoFolder> {
+        let key = key.trim();
+        self.folders
+            .iter()
+            .find(|f| f.name.to_lowercase() == key.to_lowercase())
+            .or_else(|| self.folders.iter().find(|f| f.path == Path::new(key)))
+    }
+
+    /// Display name of the active folder.
+    pub fn active_name(&self) -> Option<String> {
+        let path = self.active.as_deref()?;
+        Some(match self.folders.iter().find(|f| f.path == path) {
+            Some(f) => f.name.clone(),
+            None => folder_name(path),
+        })
+    }
+}
+
+/// Default name of a folder: its last component.
+pub fn folder_name(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 /// Default hotkey help text: Pal does not grab keys itself, COSMIC runs `pal talk`.
 pub const DEFAULT_HOTKEY_HELP: &str =
     "COSMIC Settings > Keyboard > Custom shortcuts: add a shortcut that runs `pal talk`";
@@ -251,7 +306,8 @@ pub struct Config {
     /// Voice settings. The M1 form `voice = "<id>"` is still accepted.
     #[serde(deserialize_with = "voice_compat")]
     pub voice: VoiceSettings,
-    /// Pando base URL; `None` means discovery (instance registry + fallback port).
+    /// Pando base URL; `None` means discovery (instance registry + fallback port). Not used
+    /// while `pando_serve.active` is set.
     pub pando_endpoint: Option<String>,
     /// Pando model id for Pal's session; `None` (key absent) lets Pando pick its default.
     ///
@@ -268,6 +324,8 @@ pub struct Config {
     pub memory: MemorySettings,
     /// System One fast path for ambiguous utterances.
     pub decision: DecisionSettings,
+    /// The `pando serve` Pal runs itself.
+    pub pando_serve: PandoServeSettings,
     /// How to bind the talk hotkey (shown in settings and `pal status`).
     pub hotkey_help: String,
 }
@@ -283,6 +341,7 @@ impl Default for Config {
             context: ContextConfig::default(),
             memory: MemorySettings::default(),
             decision: DecisionSettings::default(),
+            pando_serve: PandoServeSettings::default(),
             hotkey_help: DEFAULT_HOTKEY_HELP.to_owned(),
         }
     }
@@ -413,6 +472,36 @@ pub fn default_path() -> Result<PathBuf, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pando_serve_folders_roundtrip() -> Result<(), Box<dyn std::error::Error>> {
+        assert_eq!(Config::parse("", Path::new("x"))?.pando_serve.active, None);
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "colour = \"menta\" # mine\n")?;
+        let mut c = Config::load_or_create(&path)?;
+        for name in ["Work", "home"] {
+            c.pando_serve.folders.push(PandoFolder {
+                name: name.to_owned(),
+                path: PathBuf::from(format!("/srv/{name}")),
+            });
+            c.pando_serve.active = Some(PathBuf::from(format!("/srv/{name}")));
+            c.save(&path)?;
+            assert_eq!(Config::load_or_create(&path)?, c);
+        }
+        assert!(fs::read_to_string(&path)?.contains("# mine"));
+        let s = &mut c.pando_serve;
+        assert_eq!(s.active_name().as_deref(), Some("home"));
+        assert_eq!(s.find("work").map(|f| f.name.as_str()), Some("Work"));
+        assert_eq!(s.find("/srv/home").map(|f| f.name.as_str()), Some("home"));
+        assert!(s.find("nope").is_none());
+        s.folders.clear();
+        assert_eq!(s.active_name().as_deref(), Some("home"));
+        s.active = None;
+        c.save(&path)?;
+        assert_eq!(Config::load_or_create(&path)?, c);
+        Ok(())
+    }
 
     #[test]
     fn missing_model_key_means_pando_decides() -> Result<(), ConfigError> {

@@ -93,16 +93,46 @@ pub fn voice_config(cfg: &Config) -> Result<pal_voice::VoiceConfig, String> {
     Ok(vc)
 }
 
-/// Pando conversation config (session id kept in the data dir).
-pub fn pando_config(cfg: &Config) -> pal_pando::PandoConfig {
-    let session = data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("pando-session");
-    let mut pc = pal_pando::PandoConfig::new(session);
-    pc.endpoint.clone_from(&cfg.pando_endpoint);
+/// Pando conversation config. `served` = base URL of the `pando serve` Pal runs, which wins
+/// over `pando_endpoint`.
+pub fn pando_config(cfg: &Config, served: Option<String>) -> pal_pando::PandoConfig {
+    let mut pc = pal_pando::PandoConfig::new(session_file(cfg));
+    if served.is_some() {
+        pc.ca_path = crate::pando_serve::ca_path();
+    }
+    pc.endpoint = served.or_else(|| cfg.pando_endpoint.clone());
     pc.model.clone_from(&cfg.model);
     pc.profile = Some(cfg.pando_profile.trim().to_owned()).filter(|p| !p.is_empty());
     pc
+}
+
+/// Where the Pando session id is kept: one file per folder Pal runs Pando in, because
+/// sessions live in each folder's own database, and a shared one for a Pando Pal only finds.
+pub fn session_file(cfg: &Config) -> PathBuf {
+    let data = data_dir().unwrap_or_else(|| PathBuf::from("."));
+    match &cfg.pando_serve.active {
+        Some(dir) => data.join("pando-sessions").join(folder_key(dir)),
+        None => data.join("pando-session"),
+    }
+}
+
+/// A stable file name for a folder: its last component plus an FNV-1a hash of the path (the
+/// standard hasher may change between Rust releases).
+fn folder_key(dir: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let hash = dir
+        .as_os_str()
+        .as_bytes()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    let name: String = pal_config::folder_name(dir)
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(40)
+        .collect();
+    format!("{name}-{hash:016x}")
 }
 
 /// Opens `memory.db` in the data dir. `Err("off")` when disabled in the config.
@@ -220,6 +250,26 @@ mod tests {
             ours
         );
         Ok(())
+    }
+
+    #[test]
+    fn each_folder_has_its_own_session() {
+        let mut cfg = Config {
+            pando_endpoint: Some("http://127.0.0.1:1".to_owned()),
+            ..Config::default()
+        };
+        let plain = pando_config(&cfg, None);
+        assert_eq!(plain.endpoint.as_deref(), Some("http://127.0.0.1:1"));
+        let mut file = |dir: &str| {
+            cfg.pando_serve.active = Some(PathBuf::from(dir));
+            let pc = pando_config(&cfg, Some("https://127.0.0.1:2".to_owned()));
+            assert_eq!(pc.endpoint.as_deref(), Some("https://127.0.0.1:2"));
+            pc.session_file
+        };
+        let (a, b) = (file("/x/app"), file("/y/app"));
+        assert_ne!(a, b);
+        assert_ne!(a, plain.session_file);
+        assert_eq!(a, file("/x/app"));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! System tray (StatusNotifierItem via `ksni`): icon = a rendered character frame, menu =
-//! Show/Hide, Talk, Colour (radio submenu), Settings…, Quit.
+//! Show/Hide, Talk, Colour (radio submenu), Pando folder (radio submenu), Settings…, Quit.
 //!
 //! The tray is optional. When no `org.kde.StatusNotifierWatcher` is on the session bus (the
 //! COSMIC status-area applet is not running, or another desktop without SNI), registration is
@@ -7,12 +7,13 @@
 //! forwarded to the director through the `sink` callback; model changes come in through
 //! [`TrayHandle::update`].
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ksni::TrayMethods as _;
 use pal_character::{CharState, Character, Palette};
-use pal_config::Colour;
+use pal_config::{Colour, PandoFolder};
 use pal_overlay::tiny_skia::Pixmap;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -25,6 +26,10 @@ pub struct TrayModel {
     pub listening: bool,
     /// Short notice shown in the tooltip (Pando approval pending, voice down, muted).
     pub notice: Option<String>,
+    /// Folders Pal can run Pando in (the submenu is hidden when empty).
+    pub folders: Vec<PandoFolder>,
+    /// Path of the active one.
+    pub folder: Option<PathBuf>,
 }
 
 /// Menu actions and status reports from the tray.
@@ -33,6 +38,8 @@ pub enum TrayEvent {
     ToggleVisible,
     Talk,
     Colour(Colour),
+    /// Run Pando in this folder (`None` = use a running Pando).
+    Folder(Option<PathBuf>),
     /// Open the settings window (`pal-settings`).
     Settings,
     Quit,
@@ -172,7 +179,7 @@ impl ksni::Tray for PalTray {
             .iter()
             .position(|c| *c == self.model.colour)
             .unwrap_or(0);
-        vec![
+        let mut items = vec![
             StandardItem {
                 label: if self.model.visible { "Hide" } else { "Show" }.into(),
                 activate: Box::new(|t: &mut Self| (t.sink)(TrayEvent::ToggleVisible)),
@@ -208,6 +215,11 @@ impl ksni::Tray for PalTray {
                 ..Default::default()
             }
             .into(),
+        ];
+        if !self.model.folders.is_empty() {
+            items.push(self.folder_menu());
+        }
+        items.extend([
             StandardItem {
                 label: "Settings…".into(),
                 activate: Box::new(|t: &mut Self| (t.sink)(TrayEvent::Settings)),
@@ -221,7 +233,54 @@ impl ksni::Tray for PalTray {
                 ..Default::default()
             }
             .into(),
-        ]
+        ]);
+        items
+    }
+}
+
+impl PalTray {
+    /// "Pando folder": one radio entry per folder plus "use a running Pando".
+    fn folder_menu(&self) -> ksni::MenuItem<Self> {
+        use ksni::menu::{RadioGroup, RadioItem, SubMenu};
+        let active = self.model.folder.as_ref();
+        SubMenu {
+            label: "Pando folder".into(),
+            submenu: vec![
+                RadioGroup {
+                    selected: match active {
+                        None => 0,
+                        // An active folder missing from the list selects nothing.
+                        Some(p) => self
+                            .model
+                            .folders
+                            .iter()
+                            .position(|f| f.path == *p)
+                            .map_or(usize::MAX, |i| i + 1),
+                    },
+                    select: Box::new(|t: &mut Self, i| {
+                        let folder = match i.checked_sub(1) {
+                            None => None,
+                            Some(i) => match t.model.folders.get(i) {
+                                Some(f) => Some(f.path.clone()),
+                                None => return,
+                            },
+                        };
+                        (t.sink)(TrayEvent::Folder(folder));
+                    }),
+                    options: std::iter::once("None (use a running Pando)".to_owned())
+                        // `_` marks a mnemonic in menu labels.
+                        .chain(self.model.folders.iter().map(|f| f.name.replace('_', "__")))
+                        .map(|label| RadioItem {
+                            label,
+                            ..Default::default()
+                        })
+                        .collect(),
+                }
+                .into(),
+            ],
+            ..Default::default()
+        }
+        .into()
     }
 }
 
@@ -326,6 +385,8 @@ mod tests {
             colour: Colour::Menta,
             listening: false,
             notice: None,
+            folders: Vec::new(),
+            folder: None,
         };
         for size in ICON_SIZES {
             let px = icon_argb(&m, size);

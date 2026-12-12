@@ -3,7 +3,7 @@
 All notable changes to Pando Pal. Format: [Keep a Changelog](https://keepachangelog.com/);
 versions follow semantic versioning.
 
-## [0.1.0] — unreleased
+## [0.1.0] — 2026-12-12
 
 First version: an animated companion on the COSMIC desktop that talks with you.
 
@@ -31,6 +31,11 @@ First version: an animated companion on the COSMIC desktop that talks with you.
 - **Model picker.** The Pando settings page lists fast voice models (Claude Haiku 5.5, GPT-6
   Luna, MAI Code 2) and searches every model Pando has; `pal llm-models [words]` prints them.
   A new model applies from the next question, without restarting the daemon.
+- **Pando folders.** Pal can run `pando serve` itself in a folder of your choice, so Pando uses
+  that folder's configuration. List several folders in settings (Pando page, with a folder
+  chooser) and switch between them there, from the tray or with `pal folder use <name>`: Pal
+  stops its server and starts one in the new folder, live. Endpoint and profile changes no
+  longer need a daemon restart either.
 - **Release pipeline.** GitHub Actions builds the `.deb` and the AppImage for a `v*` tag and
   prepares a draft release with `SHA256SUMS`.
 - **M4 — packaging.** `.deb` and AppImage built by `scripts/package.sh` (cargo-packager,

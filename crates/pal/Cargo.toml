@@ -34,7 +34,8 @@ directories.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+# `process`: the `pando serve` Pal runs (`pando_serve.rs`).
+tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 # pando-assistant crates (S3 reuse spike); see docs/spikes/S3-reuse-build.md.

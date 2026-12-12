@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pal_config::{Colour, Config};
+use pal_config::{Colour, Config, PandoFolder, folder_name};
 use serde_json::Value;
 
 /// End-of-speech slider range and step (milliseconds); the daemon clamps to 200..=5000 too.
@@ -38,6 +38,10 @@ pub struct Form {
     pub voice: String,
     pub language: String,
     pub end_of_speech_ms: u64,
+    /// Folders Pal can run `pando serve` in.
+    pub folders: Vec<PandoFolder>,
+    /// Path of the active one; `None` = Pal runs no Pando.
+    pub folder: Option<PathBuf>,
     /// Empty = discovery.
     pub endpoint: String,
     /// Empty = Pando decides.
@@ -64,6 +68,8 @@ impl Form {
             voice: c.voice.voice.clone(),
             language: c.voice.language.clone(),
             end_of_speech_ms: c.voice.end_of_speech_ms,
+            folders: c.pando_serve.folders.clone(),
+            folder: c.pando_serve.active.clone(),
             endpoint: c.pando_endpoint.clone().unwrap_or_default(),
             model: c.model.clone().unwrap_or_default(),
             send_title: c.context.send_title,
@@ -89,12 +95,80 @@ impl Form {
         c.voice.voice = voice.to_owned();
         c.voice.language = self.language.trim().to_owned();
         c.voice.end_of_speech_ms = self.end_of_speech_ms.clamp(EOS_MIN_MS, EOS_MAX_MS);
+        c.pando_serve.folders.clone_from(&self.folders);
+        c.pando_serve.active.clone_from(&self.folder);
         c.pando_endpoint = non_empty(endpoint);
         c.model = non_empty(self.model.trim());
         c.context.send_title = self.send_title;
         c.context.exclude_apps = normalise_apps(&self.exclude_apps);
         c.memory.log_utterances = self.log_utterances;
         Ok(c)
+    }
+
+    /// Takes over the colour and the active folder of `disk` unless they were edited here:
+    /// the tray and the CLI change both while the window is open, and saving another setting
+    /// must not undo that.
+    pub fn keep_outside_changes(&mut self, saved: &Config, disk: &Config) {
+        if self.colour == saved.colour {
+            self.colour = disk.colour;
+        }
+        if self.folder == saved.pando_serve.active {
+            self.folder.clone_from(&disk.pando_serve.active);
+        }
+    }
+
+    /// Adds a folder to choose from. `~/` is expanded; an empty `name` takes the folder's
+    /// own, numbered when it is already used.
+    pub fn add_folder(&mut self, name: &str, path: &str) -> Result<(), String> {
+        if path.trim().is_empty() {
+            return Err("type or browse for a folder".to_owned());
+        }
+        let path = expand_home(path);
+        if !path.is_absolute() {
+            return Err(format!("{}: the path must be absolute", path.display()));
+        }
+        // Drops `..`, links and trailing slashes, so the same folder is not listed twice.
+        let path = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if !path.is_dir() {
+            return Err(format!("{} is not a folder", path.display()));
+        }
+        if let Some(f) = self.folders.iter().find(|f| f.path == path) {
+            return Err(format!(
+                "{} is already listed as {}",
+                path.display(),
+                f.name
+            ));
+        }
+        let taken = |n: &str| {
+            self.folders
+                .iter()
+                .any(|f| f.name.to_lowercase() == n.to_lowercase())
+        };
+        let name = match name.trim() {
+            "" => {
+                let base = folder_name(&path);
+                std::iter::once(base.clone())
+                    .chain((2..).map(|i| format!("{base} {i}")))
+                    .find(|n| !taken(n))
+                    .unwrap_or(base)
+            }
+            n if taken(n) => return Err(format!("the name {n:?} is already used")),
+            n => n.to_owned(),
+        };
+        self.folders.push(PandoFolder { name, path });
+        Ok(())
+    }
+
+    /// Removes a folder from the list (nothing on disk); the active one is deselected.
+    pub fn remove_folder(&mut self, index: usize) {
+        if index < self.folders.len() {
+            let f = self.folders.remove(index);
+            if self.folder.as_ref() == Some(&f.path) {
+                self.folder = None;
+            }
+        }
     }
 
     /// Adds an app id to the exclusion list (trimmed, no duplicates). False if nothing added.
@@ -135,14 +209,11 @@ fn normalise_apps(apps: &[String]) -> Vec<String> {
 }
 
 /// Sections of `new` that the daemon only picks up after a restart (mirrors `pal`'s
-/// `reload_config`: colour, context, model and pause learning are live).
+/// `reload_config`: colour, context, pause learning and everything about Pando are live).
 pub fn restart_needed(saved: &Config, new: &Config) -> Vec<&'static str> {
     let mut out = Vec::new();
     if saved.voice != new.voice {
         out.push("voice");
-    }
-    if saved.pando_endpoint != new.pando_endpoint {
-        out.push("Pando");
     }
     if saved.memory.enabled != new.memory.enabled {
         out.push("memory on/off");
@@ -519,6 +590,51 @@ mod tests {
     }
 
     #[test]
+    fn folders_add_select_remove() -> Result<(), Box<dyn std::error::Error>> {
+        let d = tempfile::tempdir()?;
+        let (a, b) = (d.path().join("a/app"), d.path().join("b/app"));
+        std::fs::create_dir_all(&a)?;
+        std::fs::create_dir_all(&b)?;
+        std::fs::write(d.path().join("file"), "")?;
+        let base = Config::default();
+        let mut f = Form::from_config(&base);
+        f.add_folder("", &format!("{}/", a.display()))?;
+        assert!(f.add_folder("other", &a.to_string_lossy()).is_err());
+        assert!(f.add_folder("APP", &b.to_string_lossy()).is_err());
+        f.add_folder(" ", &b.to_string_lossy())?;
+        let bad = [String::new(), "rel".to_owned()]
+            .into_iter()
+            .chain(["file", "missing"].map(|n| d.path().join(n).display().to_string()));
+        for p in bad {
+            assert!(f.add_folder("x", &p).is_err(), "{p:?}");
+        }
+        let names: Vec<&str> = f.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["app", "app 2"]);
+        f.folder = Some(f.folders[1].path.clone());
+        let c = f.apply(&base)?;
+        assert_eq!(c.pando_serve.active_name().as_deref(), Some("app 2"));
+        assert_eq!(Form::from_config(&c), f);
+        f.remove_folder(0);
+        assert!(f.folder.is_some());
+        f.remove_folder(0);
+        assert_eq!((f.folder.clone(), f.folders.len()), (None, 0));
+        Ok(())
+    }
+
+    #[test]
+    fn outside_changes_survive_a_save() {
+        let saved = Config::default();
+        let mut disk = saved.clone();
+        disk.colour = Colour::Coral;
+        disk.pando_serve.active = Some(PathBuf::from("/srv/tray"));
+        let mut f = Form::from_config(&saved);
+        f.colour = Colour::Lila;
+        f.keep_outside_changes(&saved, &disk);
+        assert_eq!(f.colour, Colour::Lila);
+        assert_eq!(f.folder, disk.pando_serve.active);
+    }
+
+    #[test]
     fn form_validation() {
         let base = Config::default();
         let mut f = Form::from_config(&base);
@@ -548,10 +664,11 @@ mod tests {
         b.context.send_title = false;
         b.memory.log_utterances = false;
         b.model = Some("m".to_owned());
+        b.pando_endpoint = Some("http://127.0.0.1:9".to_owned());
+        b.pando_serve.active = Some(PathBuf::from("/srv/work"));
         assert!(restart_needed(&a, &b).is_empty());
         b.voice.language = "en".to_owned();
-        b.pando_endpoint = Some("http://127.0.0.1:9".to_owned());
-        assert_eq!(restart_needed(&a, &b), vec!["voice", "Pando"]);
+        assert_eq!(restart_needed(&a, &b), vec!["voice"]);
     }
 
     #[test]

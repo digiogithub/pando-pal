@@ -89,7 +89,7 @@ Added 2026-12-11. Needs the voice workers and models (`pal doctor` lists `pando-
 | 7 | Barge-in: ask something long ("cuéntame la historia de Roma") and click (or the shortcut) while it is thinking, then again while it is speaking | Speech stops at once, Pando's run is cancelled, and it listens again for a new question. |
 | 8 | Perch on a window (e.g. a terminal titled with the project), ask "¿en qué app estoy?" | Pando's answer refers to that app (context = perched window, else the focused one). With `[context] send_title = false` the title is not sent; an app id in `exclude_apps` sends no context at all. |
 | 9 | Ask something that needs a tool approval in Pando | "Pando necesita tu aprobación; ábrelo para responder"; the tray tooltip says the same. |
-| 10 | Offline Pando: stop Pando (or set `pando_endpoint = "https://localhost:1"` and restart `pal`) | Character turns grey/droopy (`offline`). A question → "Pando no está disponible ahora mismo." Local intents ("qué hora es") still work. Starting Pando again → back to normal within ~30 s. |
+| 10 | Offline Pando: stop Pando (or set `pando_endpoint = "https://localhost:1"` and run `pal reload-config`) | Character turns grey/droopy (`offline`). A question → "Pando no está disponible ahora mismo." Local intents ("qué hora es") still work. Starting Pando again → back to normal within ~30 s. |
 | 11 | "olvida esta conversación" | "Vale, empezamos una conversación nueva."; the next question starts a new Pando session. |
 | 12 | Drag the character while it speaks | Dragging/falling poses win while moving; the speaking pose returns once it lands or perches. |
 | 13 | Without workers (`PANDO_PAL_STT_WORKER=/nonexistent` and no `pando-stt` on `PATH`) | Daemon runs; `pal status` → `voice off: …`; a click gives the short surprised reaction; `pal ask --silent "qué hora es"` still answers. |
@@ -119,13 +119,16 @@ IPC were verified.
 | 1 | `pal settings`; then tray → "Settings…" | A "Pando Pal Settings" window with a nav bar (Appearance, Voice, Pando, Context, Memory, Hotkey, About). The terminal returns at once (detached). Closing the window leaves no `pal-settings` process. |
 | 2 | Appearance: pick each colour | The preview character changes colour at once. Save → the on-screen character changes colour without a restart; footer says `applied: colour`. Revert/Save are disabled when nothing changed. |
 | 3 | Voice page | `pando-stt` / `pando-tts` show "found at … (config/environment/next to pal/PATH)" or why not; models dir shown; voices = `piper-*` / `kokoro*` dirs. Change voice, language or the pause slider and Save → footer says a daemon restart is needed for voice; after restarting `pal daemon` the new voice/pause is used. |
-| 4 | Pando page | Status shows `online (vX)` (refreshes every 5 s). An endpoint without `http(s)://` is refused on Save. Empty endpoint = discovery, empty model = "Pando decides". Changing the endpoint and saving → "restart needed … Pando". "Fast model for voice" lists Haiku, GPT-6 Luna and MAI Code 2 (those Pando has); the search finds any other Pando model; picking one and saving applies from the next question, without a restart. |
+| 4 | Pando page | Status shows `online (vX)` (refreshes every 5 s). An endpoint without `http(s)://` is refused on Save. Empty endpoint = discovery, empty model = "Pando decides". Changing the endpoint and saving applies live (`applied: pando`). "Fast model for voice" lists Haiku, GPT-6 Luna and MAI Code 2 (those Pando has); the search finds any other Pando model; picking one and saving applies from the next question, without a restart. |
 | 5 | Context page: turn off "Send the focused window title", add `org.mozilla.firefox` to excluded apps, Save | Applies live (no restart): asking "¿en qué app estoy?" from Firefox sends no context. Remove it again → context returns. |
 | 6 | Memory page after "recuerda que mi proyecto principal es Pando" | The fact is listed; Delete removes it (`pal memory list` agrees). Export JSON writes `~/pando-pal-memory.json` (or the path typed). Shortcuts are listed read-only. |
 | 7 | Memory: turn off "Learn from what I say", Save | Footer says `learning paused`; applies live. |
 | 8 | Hotkey: "Copy command" | `pal talk` is on the clipboard (paste it in COSMIC's custom shortcut dialog). |
 | 9 | With the daemon stopped, change something and Save | `config.toml` is written; footer says the daemon was not notified and the change applies at the next start. Memory page says memory is unavailable. |
 | 10 | About | Version, licence, config path, daemon pid/uptime and voice/memory/overlay/tray status. |
+| 11 | Pando page: Browse… and pick a folder; add another by path; choose the first and Save | The chooser opens and the folder appears in both lists. Status goes `connecting` → `online (vX)` in a few seconds; `pal status` shows `folder`. |
+| 12 | Choose the other folder and Save; then switch back from the tray ("Pando folder") | One `pando serve` of Pal at a time (`pgrep -af "pando serve"`), in the new folder; each folder remembers its own conversation. |
+| 13 | Remove the active folder (or choose None) and Save; quit Pal with a folder active | Pal's server ends; any other Pando keeps running. |
 
 ### Known limits (settings)
 

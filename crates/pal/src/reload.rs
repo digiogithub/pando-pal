@@ -2,9 +2,9 @@
 //! of those changes the daemon can apply live.
 //!
 //! Live: colour, `[context]` (read at every Pando request), `memory.log_utterances` (pause
-//! learning), the Pando `model` (from the next turn on) and `hotkey_help`. Everything else
-//! (voice, Pando endpoint/profile, memory on/off, `[decision]`,
-//! any section added later) is reported as "restart needed" and only takes effect after
+//! learning), the Pando `model` (from the next turn on), the rest of the Pando connection
+//! (`[pando_serve]` folder, endpoint, profile: the connection is rebuilt) and `hotkey_help`.
+//! Everything else (voice, memory on/off, `[decision]`, any section added later) is reported as "restart needed" and only takes effect after
 //! `pal daemon` restarts.
 
 use pal_config::{Colour, Config};
@@ -20,6 +20,10 @@ pub struct ReloadPlan {
     pub context: bool,
     /// `model` changed (live: sent with every Pando request).
     pub model: bool,
+    /// The Pando folder, command, endpoint or profile changed (live: reconnect).
+    pub pando: bool,
+    /// Only the list of folders changed (live: tray menu, names).
+    pub folders: bool,
     /// Changed fields that only apply after a daemon restart.
     pub restart: Vec<&'static str>,
 }
@@ -33,16 +37,15 @@ impl ReloadPlan {
                 .then_some(new.memory.log_utterances),
             context: old.context != new.context,
             model: old.model != new.model,
+            pando: old.pando_serve.active != new.pando_serve.active
+                || old.pando_serve.command != new.pando_serve.command
+                || old.pando_endpoint != new.pando_endpoint
+                || old.pando_profile != new.pando_profile,
+            folders: old.pando_serve.folders != new.pando_serve.folders,
             restart: Vec::new(),
         };
         if old.voice != new.voice {
             plan.restart.push("voice");
-        }
-        if old.pando_endpoint != new.pando_endpoint {
-            plan.restart.push("pando endpoint");
-        }
-        if old.pando_profile != new.pando_profile {
-            plan.restart.push("pando profile");
         }
         if old.memory.enabled != new.memory.enabled {
             plan.restart.push("memory on/off");
@@ -60,6 +63,7 @@ impl ReloadPlan {
         probe.context = old.context.clone();
         probe.memory = old.memory.clone();
         probe.decision = old.decision.clone();
+        probe.pando_serve = old.pando_serve.clone();
         probe.hotkey_help.clone_from(&old.hotkey_help);
         if probe != *old {
             plan.restart.push("other settings");
@@ -78,6 +82,12 @@ impl ReloadPlan {
         }
         if self.model {
             applied.push("model");
+        }
+        if self.pando {
+            applied.push("pando");
+        }
+        if self.folders {
+            applied.push("folder list");
         }
         if let Some(on) = self.logging {
             applied.push(if on {
@@ -139,19 +149,36 @@ mod tests {
     }
 
     #[test]
+    fn pando_changes_are_live() {
+        let old = Config::default();
+        let mut new = old.clone();
+        new.pando_serve.folders.push(pal_config::PandoFolder {
+            name: "work".to_owned(),
+            path: "/srv/work".into(),
+        });
+        let p = ReloadPlan::new(&old, &new);
+        assert!(p.folders && !p.pando && p.restart.is_empty());
+        assert_eq!(p.summary(), "applied: folder list");
+        new.pando_serve.active = Some("/srv/work".into());
+        assert!(ReloadPlan::new(&old, &new).pando);
+        let mut new = old.clone();
+        new.pando_endpoint = Some("http://127.0.0.1:9".to_owned());
+        let p = ReloadPlan::new(&old, &new);
+        assert!(p.pando && p.restart.is_empty());
+        assert_eq!(p.summary(), "applied: pando");
+    }
+
+    #[test]
     fn restart_changes() {
         let old = Config::default();
         let mut new = old.clone();
         new.voice.end_of_speech_ms = 900;
-        new.pando_endpoint = Some("http://127.0.0.1:9".to_owned());
         new.memory.enabled = false;
         new.decision.enabled = !old.decision.enabled;
         let p = ReloadPlan::new(&old, &new);
         assert_eq!(p.colour, None);
-        assert_eq!(
-            p.restart,
-            vec!["voice", "pando endpoint", "memory on/off", "decision"]
-        );
+        assert!(!p.pando);
+        assert_eq!(p.restart, vec!["voice", "memory on/off", "decision"]);
         assert!(
             p.summary()
                 .starts_with("restart needed (pal daemon): voice")

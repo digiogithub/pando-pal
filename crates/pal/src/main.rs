@@ -8,6 +8,7 @@ mod decision;
 mod director;
 mod doctor;
 mod ipc;
+mod pando_serve;
 mod reload;
 mod scene;
 mod services;
@@ -50,8 +51,13 @@ enum Cmd {
     Hide,
     /// Open the settings window (starts `pal-settings`, detached).
     Settings,
-    /// Tell the daemon to re-read config.toml (colour, context and pause learning apply
-    /// live; voice, Pando and memory on/off need a daemon restart).
+    /// Choose the folder whose Pando Pal uses (`pando serve` runs there, with its config).
+    Folder {
+        #[command(subcommand)]
+        op: Option<FolderOp>,
+    },
+    /// Tell the daemon to re-read config.toml (colour, context, pause learning and Pando
+    /// apply live; voice, memory on/off and decision need a daemon restart).
     ReloadConfig,
     /// Manage voice models.
     Models,
@@ -122,6 +128,19 @@ enum AutostartOp {
 }
 
 #[derive(Debug, Subcommand)]
+enum FolderOp {
+    /// List the folders (`*` = in use). The default.
+    List,
+    /// Stop Pal's Pando and start it in this folder.
+    Use {
+        /// Folder name or path, as listed.
+        folder: String,
+    },
+    /// Stop Pal's Pando and use one that is already running.
+    Off,
+}
+
+#[derive(Debug, Subcommand)]
 enum MemoryOp {
     /// List facts and shortcuts.
     List,
@@ -168,6 +187,9 @@ fn client(cmd: Command, json: bool) -> ExitCode {
                     println!("  tray       {}", s.tray);
                     println!("  voice      {}", s.voice);
                     println!("  pando      {}", s.pando);
+                    if !s.pando_folder.is_empty() {
+                        println!("  folder     {}", s.pando_folder);
+                    }
                     println!("  memory     {}", s.memory);
                     println!("  decision   {}", s.decision);
                     println!("  talk       {}", s.conversation);
@@ -197,7 +219,40 @@ fn client(cmd: Command, json: bool) -> ExitCode {
     }
 }
 
-/// `ask` / `say` / `memory`: print what the daemon answered.
+/// `pal folder`: the folders in config.toml, the active one marked.
+fn folder_list() -> ExitCode {
+    let serve = match read_config() {
+        Ok(c) => c.map(|c| c.pando_serve).unwrap_or_default(),
+        Err(e) => {
+            eprintln!("pal: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    let mark = |on: bool| if on { "*" } else { " " };
+    for f in &serve.folders {
+        let on = serve.active.as_ref() == Some(&f.path);
+        println!("{} {:<24} {}", mark(on), f.name, f.path.display());
+    }
+    println!(
+        "{} {:<24} use a Pando that is already running",
+        mark(serve.active.is_none()),
+        "(off)"
+    );
+    if serve.folders.is_empty() {
+        println!("Add folders in `pal settings`, Pando page.");
+    }
+    ExitCode::SUCCESS
+}
+
+/// config.toml, read only (never created); `None` when there is none yet.
+fn read_config() -> Result<Option<pal_config::Config>, pal_config::ConfigError> {
+    let path = pal_config::default_path()?;
+    match std::fs::read_to_string(&path) {
+        Ok(text) => pal_config::Config::parse(&text, &path).map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
 /// `pal llm-models`: Pando's chat models through the daemon, current `model` marked.
 fn llm_models(filter: &str, json: bool) -> ExitCode {
     let text = match client::send(Command::PandoModels) {
@@ -225,11 +280,7 @@ fn llm_models(filter: &str, json: bool) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    // Read only: never create config.toml from a listing.
-    let current = pal_config::default_path().ok().and_then(|p| {
-        let text = std::fs::read_to_string(&p).ok()?;
-        pal_config::Config::parse(&text, &p).ok()?.model
-    });
+    let current = read_config().ok().flatten().and_then(|c| c.model);
     for m in &shown {
         let mark = if current.as_deref() == Some(m.id.as_str()) {
             "*"
@@ -244,6 +295,7 @@ fn llm_models(filter: &str, json: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `ask` / `say` / `memory`: print what the daemon answered.
 fn client_output(cmd: Command, json: bool) -> ExitCode {
     match client::send(cmd) {
         Ok(Response { turn: Some(t), .. }) => {
@@ -370,6 +422,13 @@ fn main() -> ExitCode {
                 eprintln!("pal settings: {e}");
                 ExitCode::from(1)
             }
+        },
+        Cmd::Folder { op } => match op.unwrap_or(FolderOp::List) {
+            FolderOp::List => folder_list(),
+            FolderOp::Use { folder } => {
+                client_output(Command::PandoFolder { name: Some(folder) }, false)
+            }
+            FolderOp::Off => client_output(Command::PandoFolder { name: None }, false),
         },
         Cmd::ReloadConfig => client_output(Command::ReloadConfig, false),
         Cmd::Autostart { op } => {

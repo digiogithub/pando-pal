@@ -85,6 +85,15 @@ pub enum Message {
     Voice(usize),
     Language(usize),
     EndOfSpeech(f64),
+    /// Row of the folder selector: 0 = none, then the listed folders.
+    Folder(usize),
+    FolderName(String),
+    FolderPath(String),
+    BrowseFolder,
+    /// `None` = the chooser was cancelled.
+    Browsed(Result<Option<PathBuf>, String>),
+    AddFolder,
+    RemoveFolder(usize),
     Endpoint(String),
     Model(String),
     RefreshModels,
@@ -128,6 +137,8 @@ pub struct App {
     /// Pando's chat models (`pando_models` over IPC); `None` while loading.
     pando_models: Option<Result<Vec<ModelChoice>, String>>,
     model_search: String,
+    folder_name: String,
+    folder_path: String,
     new_app: String,
     export_path: String,
     /// Result of the last action (save, forget, export, copy).
@@ -202,7 +213,24 @@ impl App {
         blocking(|| memory_op("export", None), Message::Memory)
     }
 
+    /// Adds the typed (or browsed) folder to the list.
+    fn add_folder(&mut self) {
+        self.notice = match self.form.add_folder(&self.folder_name, &self.folder_path) {
+            Ok(()) => {
+                self.folder_name.clear();
+                self.folder_path.clear();
+                None
+            }
+            Err(e) => Some(format!("Folder not added: {e}")),
+        };
+    }
+
     fn save(&mut self) -> Task<Message> {
+        if let Ok(text) = std::fs::read_to_string(&self.config_path)
+            && let Ok(disk) = Config::parse(&text, &self.config_path)
+        {
+            self.form.keep_outside_changes(&self.saved, &disk);
+        }
         let new = match self.form.apply(&self.saved) {
             Ok(c) => c,
             Err(e) => {
@@ -217,6 +245,7 @@ impl App {
         let restart = model::restart_needed(&self.saved, &new);
         self.saved = new;
         self.form = Form::from_config(&self.saved);
+        self.preview = preview_handle(self.form.colour);
         self.refresh_voices();
         let restart_note = if restart.is_empty() {
             String::new()
@@ -342,7 +371,7 @@ impl App {
             .title("Connection")
             .add(settings::item("Status", widget::text::body(status)))
             .add(settings::item(
-                "Endpoint",
+                "Endpoint (without a folder)",
                 widget::text_input("discovery (instance registry)", &self.form.endpoint)
                     .on_input(Message::Endpoint)
                     .width(Length::Fixed(320.0)),
@@ -354,6 +383,7 @@ impl App {
                     .width(Length::Fixed(320.0)),
             ));
         widget::column::with_children(vec![
+            self.folder_picker(),
             conn.into(),
             widget::text::caption(
                 "Leave the endpoint empty to find Pando automatically. Leave the model empty to \
@@ -362,7 +392,66 @@ impl App {
             )
             .into(),
             self.model_picker(),
-            restart_hint("Endpoint changes apply after restarting the daemon (`pal daemon`)."),
+            widget::text::caption("Everything on this page applies live when you save.").into(),
+        ])
+        .spacing(12)
+        .into()
+    }
+
+    /// Selector of the folder `pando serve` runs in, and the list it chooses from.
+    fn folder_picker(&self) -> Element<'_, Message> {
+        let selected = match &self.form.folder {
+            None => Some(0),
+            Some(p) => self
+                .form
+                .folders
+                .iter()
+                .position(|f| f.path == *p)
+                .map(|i| i + 1),
+        };
+        let mut choose = settings::section().title("Pando folder").add(
+            settings::item::builder("None")
+                .description("Pal starts no Pando: it uses one that is already running.")
+                .radio(0, selected, Message::Folder),
+        );
+        let mut edit = settings::section().title("Folder list");
+        for (i, f) in self.form.folders.iter().enumerate() {
+            choose = choose.add(
+                settings::item::builder(f.name.as_str())
+                    .description(f.path.display().to_string())
+                    .radio(i + 1, selected, Message::Folder),
+            );
+            edit = edit.add(settings::item(
+                f.name.as_str(),
+                widget::button::destructive("Remove").on_press(Message::RemoveFolder(i)),
+            ));
+        }
+        edit = edit.add(settings::item_row(vec![
+            widget::text_input("name (optional)", &self.folder_name)
+                .on_input(Message::FolderName)
+                .width(Length::Fixed(150.0))
+                .into(),
+            widget::text_input("folder, e.g. ~/projects/work", &self.folder_path)
+                .on_input(Message::FolderPath)
+                .on_submit(|_| Message::AddFolder)
+                .width(Length::Fill)
+                .into(),
+            widget::button::standard("Browse…")
+                .on_press(Message::BrowseFolder)
+                .into(),
+            widget::button::standard("Add")
+                .on_press(Message::AddFolder)
+                .into(),
+        ]));
+        widget::column::with_children(vec![
+            choose.into(),
+            widget::text::caption(
+                "Pal runs `pando serve` in the chosen folder, so Pando uses that folder's \
+                 configuration. Choosing another one stops it and starts a new one there; each \
+                 folder keeps its own conversation. Pando creates `.pando` and `docs` in it.",
+            )
+            .into(),
+            edit.into(),
         ])
         .spacing(12)
         .into()
@@ -590,6 +679,20 @@ fn fact_section<'a>(title: &'a str, rows: &'a [model::FactRow]) -> Element<'a, M
     sec.into()
 }
 
+/// The desktop's folder chooser (XDG portal).
+async fn browse_folder() -> Result<Option<PathBuf>, String> {
+    use cosmic::dialog::file_chooser::{Error, open::Dialog};
+    match Dialog::new().title("Pando folder").open_folder().await {
+        Ok(r) => r
+            .url()
+            .to_file_path()
+            .map(Some)
+            .map_err(|()| format!("{} is not a local folder", r.url())),
+        Err(Error::Cancelled) => Ok(None),
+        Err(e) => Err(format!("{e}; type the path instead")),
+    }
+}
+
 /// Pando's chat models over IPC.
 fn pando_models() -> Result<Vec<ModelChoice>, String> {
     let r = ipc(Command::PandoModels)?;
@@ -645,6 +748,8 @@ impl cosmic::Application for App {
             memory: None,
             pando_models: None,
             model_search: String::new(),
+            folder_name: String::new(),
+            folder_path: String::new(),
             new_app: String::new(),
             export_path: DEFAULT_EXPORT.to_owned(),
             notice: flags
@@ -705,6 +810,27 @@ impl cosmic::Application for App {
                 }
             }
             Message::EndOfSpeech(ms) => self.form.set_end_of_speech(ms),
+            Message::Folder(i) => {
+                self.form.folder = i
+                    .checked_sub(1)
+                    .and_then(|i| self.form.folders.get(i))
+                    .map(|f| f.path.clone());
+            }
+            Message::FolderName(s) => self.folder_name = s,
+            Message::FolderPath(s) => self.folder_path = s,
+            Message::BrowseFolder => {
+                return cosmic::task::future(async { Message::Browsed(browse_folder().await) });
+            }
+            Message::Browsed(r) => match r {
+                Ok(Some(path)) => {
+                    self.folder_path = path.display().to_string();
+                    self.add_folder();
+                }
+                Ok(None) => {}
+                Err(e) => self.notice = Some(format!("Folder chooser failed: {e}")),
+            },
+            Message::AddFolder => self.add_folder(),
+            Message::RemoveFolder(i) => self.form.remove_folder(i),
             Message::Endpoint(s) => self.form.endpoint = s,
             Message::Model(s) => self.form.model = s,
             Message::RefreshModels => {

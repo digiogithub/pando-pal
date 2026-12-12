@@ -207,3 +207,14 @@ local intents still work.
   voice profile, n = 3 + 3, medians new / same session: claude-haiku-5.5 1.13 / 1.01 s,
   gpt-6-luna 1.29 / 1.30 s, mai-code-2 2.37 / 2.02 s, deepseek-v4-flash-0731 2.11 / 2.11 s,
   gemini-4-hydrogen 2.40 / 2.67 s, qwen3.8-flash 3.72 / 2.86 s, gemini-4-neon 4.50 / 5.50 s.
+- Pando folders (2026-12-12, José's request): `[pando_serve]` lists folders and names the active
+  one; the daemon runs `pando serve --host 127.0.0.1 --port <free>` there. Facts checked with
+  Pando v1.11.0: the configuration comes from the working directory; the process registers
+  its pid, path and port in `/tmp/pando-instances`; first answer after about 4 s; SIGTERM ends
+  it in well under a second when idle; it creates `.pando/` and `docs/` in the folder.
+  Decisions: the old server stops before the new one starts (one at a time); the server is
+  found through the registry, because Pando changes port when the requested one is taken; a
+  question asked while it starts is held, one in flight during a switch is ended; a server that
+  fails is retried after 2 s, doubling to 60 s; `PR_SET_PDEATHSIG` ends it when the daemon
+  is killed; sessions are stored per folder (`pando-sessions/<name>-<hash>`), as each folder has
+  its own database. No active folder = the previous behaviour (endpoint or discovery).

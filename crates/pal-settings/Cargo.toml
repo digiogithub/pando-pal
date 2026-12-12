@@ -30,8 +30,9 @@ tracing-subscriber.workspace = true
 tokio.workspace = true
 # libcosmic is not on crates.io: git dependency pinned to one rev (proposal §8, Q4).
 # Minimal features for a plain xdg-toplevel window: `wayland` (pulls winit + the iced
-# wgpu/tiny-skia renderers) and `tokio` (executor). No a11y, dbus-config, x11, portals.
-libcosmic = { git = "https://github.com/pop-os/libcosmic", rev = "b713738bb8d950d951d95b7b4b56da9839bffd73", default-features = false, features = ["wayland", "tokio"] }
+# wgpu/tiny-skia renderers), `tokio` (executor) and `xdg-portal` (the folder chooser of the
+# Pando page). No a11y, dbus-config, x11.
+libcosmic = { git = "https://github.com/pop-os/libcosmic", rev = "b713738bb8d950d951d95b7b4b56da9839bffd73", default-features = false, features = ["wayland", "tokio", "xdg-portal"] }
 
 [dev-dependencies]
 tempfile.workspace = true

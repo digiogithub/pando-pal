@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use pal_character::CharState;
-use pal_config::{Colour, Config};
+use pal_config::{Colour, Config, PandoServeSettings};
 use pal_overlay::{OverlayCommand, OverlayConfig, OverlayEvent, OverlayHandle};
 use pal_pando::{Ask, PandoStatus, ReplyEvent};
 use pal_tracker::TrackerEvent;
@@ -41,6 +41,7 @@ use crate::conversation::{self, Controller, Effect, Event, Focus};
 use crate::decision::{DecideRequest, Decider, DecisionResult, Verdict};
 use crate::director::{Action, Director, TICK_SECS};
 use crate::ipc::{self, Command, MAX_LINE_BYTES, Mode, Paths, Request, Response, State};
+use crate::pando_serve::{ServeProcess, ServeSpec};
 use crate::reload::ReloadPlan;
 use crate::scene::{CharacterScene, SceneControl, SceneParams};
 use crate::services;
@@ -100,6 +101,9 @@ enum PandoCmd {
     Reset,
     /// Model for the next turns (`reload_config`).
     SetModel(Option<String>),
+    /// The folder, endpoint or profile changed: stop Pal's server if there is one and
+    /// connect as this config says.
+    Reconnect(Box<Config>),
     /// Pando's chat models for `pando_models` (answered from its own task).
     Models {
         reply: oneshot::Sender<std::result::Result<Vec<ipc::ModelChoice>, String>>,
@@ -182,6 +186,16 @@ impl Core {
             outputs: self.director.outputs(),
             voice: self.conv.voice_status().to_owned(),
             pando: self.conv.pando_label(),
+            pando_folder: match &self.config.pando_serve {
+                s @ PandoServeSettings {
+                    active: Some(path), ..
+                } => format!(
+                    "{} ({})",
+                    s.active_name().unwrap_or_default(),
+                    path.display()
+                ),
+                _ => String::new(),
+            },
             memory: self.conv.memory_label(),
             conversation: self.conv.phase().as_str().to_owned(),
             last_transcript: self.conv.last_transcript().to_owned(),
@@ -196,6 +210,8 @@ impl Core {
             colour: self.config.colour,
             listening: self.director.activity() == Mode::Listening,
             notice: self.notice.clone(),
+            folders: self.config.pando_serve.folders.clone(),
+            folder: self.config.pando_serve.active.clone(),
         }
     }
 
@@ -379,6 +395,13 @@ impl Core {
                 };
                 let _ = reply.send(resp);
             }
+            Command::PandoFolder { name } => {
+                let resp = match self.use_folder(name.as_deref()) {
+                    Ok(text) => Response::ok_with_text(self.snapshot(), text),
+                    Err(e) => Response::err(e),
+                };
+                let _ = reply.send(resp);
+            }
             Command::PandoModels => {
                 let (tx, rx) = oneshot::channel();
                 if !self.pando(PandoCmd::Models { reply: tx }) {
@@ -459,6 +482,7 @@ impl Core {
             Command::Say { .. }
             | Command::Ask { .. }
             | Command::Memory { .. }
+            | Command::PandoFolder { .. }
             | Command::PandoModels
             | Command::ReloadConfig => {
                 return Err(format!("{} is answered asynchronously", cmd.name()));
@@ -483,6 +507,12 @@ impl Core {
             self.config.model.clone_from(&new.model);
             self.pando(PandoCmd::SetModel(new.model.clone()));
         }
+        self.config.pando_serve = new.pando_serve.clone();
+        self.config.pando_endpoint.clone_from(&new.pando_endpoint);
+        self.config.pando_profile.clone_from(&new.pando_profile);
+        if plan.pando {
+            self.reconnect();
+        }
         self.config.context = new.context.clone();
         self.config.memory.log_utterances = new.memory.log_utterances;
         self.config.hotkey_help.clone_from(&new.hotkey_help);
@@ -504,18 +534,70 @@ impl Core {
         self.apply_palette(c);
     }
 
-    /// Persists only the colour: the file may hold restart-only changes (from settings) that
-    /// the running config does not have yet, so it is read back rather than overwritten.
+    /// Persists only the colour.
     fn save_colour(&self, c: Colour) -> Result<(), pal_config::ConfigError> {
-        let mut on_disk = match fs::read_to_string(&self.config_path) {
+        let mut on_disk = self.config_on_disk();
+        on_disk.colour = c;
+        on_disk.save(&self.config_path)
+    }
+
+    /// The config file as it is now. It may hold changes (from settings) that the running
+    /// config does not have yet, so a live change is applied to it rather than overwriting
+    /// it with the running config.
+    fn config_on_disk(&self) -> Config {
+        match fs::read_to_string(&self.config_path) {
             Ok(text) => Config::parse(&text, &self.config_path).unwrap_or_else(|e| {
-                warn!("{e}; saving the running config");
+                warn!("{e}; using the running config");
                 self.config.clone()
             }),
             Err(_) => self.config.clone(),
+        }
+    }
+
+    /// `pando_folder`: resolves a folder name or path and switches to it (`None` = off).
+    fn use_folder(&mut self, name: Option<&str>) -> Result<String, String> {
+        // Folders just added to the file count, even before a `reload_config`.
+        let on_disk = self.config_on_disk().pando_serve;
+        let folder = match name {
+            None => None,
+            Some(n) => Some(
+                on_disk
+                    .find(n)
+                    .cloned()
+                    .ok_or_else(|| format!("no folder {n:?} (see `pal folder list`)"))?,
+            ),
         };
-        on_disk.colour = c;
-        on_disk.save(&self.config_path)
+        self.config.pando_serve.folders = on_disk.folders;
+        let text = match &folder {
+            Some(f) => format!("using {} ({})", f.name, f.path.display()),
+            None => "not running Pando: using one that is already running".to_owned(),
+        };
+        self.set_folder(folder.map(|f| f.path));
+        Ok(text)
+    }
+
+    /// Connects to Pando again, as the running config now says.
+    fn reconnect(&mut self) {
+        if self.pando(PandoCmd::Reconnect(Box::new(self.config.clone()))) {
+            // At once, so `status` never shows the old server as the new one.
+            self.converse(Event::Pando(PandoStatus::Connecting));
+        }
+    }
+
+    /// Switches the folder Pal runs Pando in, live, and persists it.
+    fn set_folder(&mut self, active: Option<PathBuf>) {
+        let mut on_disk = self.config_on_disk();
+        if on_disk.pando_serve.active != active {
+            on_disk.pando_serve.active.clone_from(&active);
+            if let Err(e) = on_disk.save(&self.config_path) {
+                warn!("folder changed but not saved: {e}");
+            }
+        }
+        if self.config.pando_serve.active != active {
+            info!(folder = ?active, "pando folder changed");
+            self.config.pando_serve.active = active;
+            self.reconnect();
+        }
     }
 
     /// Pushes the palette of `c` to the overlay.
@@ -781,7 +863,7 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     };
     let (pando_tx, pando_rx) = mpsc::unbounded_channel();
     let pando_task = tokio::spawn(pando_loop(
-        services::pando_config(&config),
+        config.clone(),
         Decider::new(config.decision.clone()),
         pando_rx,
         tx.clone(),
@@ -836,7 +918,8 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     {
         warn!("voice did not stop in time");
     }
-    if tokio::time::timeout(Duration::from_secs(3), pando_task)
+    // Longer than `pando_serve`'s own SIGTERM → SIGKILL limit.
+    if tokio::time::timeout(Duration::from_secs(10), pando_task)
         .await
         .is_err()
     {
@@ -883,49 +966,300 @@ fn start_voice(
     Ok((vtx, task))
 }
 
-/// Owns the Pando conversation: requests one at a time, each reply pumped back to the
-/// director tagged with its turn, status changes forwarded.
+/// First and longest wait before starting a failed `pando serve` again.
+const SERVE_RETRY_MIN: Duration = Duration::from_secs(2);
+const SERVE_RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// Why a Pando connection (or the wait for one) ended.
+#[derive(Debug)]
+enum Next {
+    /// The daemon is stopping.
+    Closed,
+    /// Connect again with this config.
+    Reconnect(Box<Config>),
+    /// Pal's `pando serve` ended by itself.
+    ServerGone(String),
+}
+
+/// The Pando task's state across connections.
+struct PandoTask {
+    cfg: Config,
+    decider: Arc<Decider>,
+    rx: mpsc::UnboundedReceiver<PandoCmd>,
+    tx: mpsc::UnboundedSender<Input>,
+    /// A question asked while the server starts: asked as soon as it answers.
+    held: Option<(u64, Ask)>,
+}
+
+/// Owns the Pando connection and, when a folder is active, the `pando serve` behind it: one
+/// at a time, the old server is stopped before the next one starts.
 async fn pando_loop(
-    cfg: pal_pando::PandoConfig,
+    cfg: Config,
     decider: Decider,
-    mut rx: mpsc::UnboundedReceiver<PandoCmd>,
+    rx: mpsc::UnboundedReceiver<PandoCmd>,
     tx: mpsc::UnboundedSender<Input>,
 ) {
-    let decider = Arc::new(decider);
-    let conv = match pal_pando::Conversation::connect(cfg).await {
-        Ok(c) => c,
-        Err(e) => {
-            let reason = e.to_string();
-            warn!("pando conversation unavailable: {reason}");
-            let _ = tx.send(Input::Pando(PandoStatus::Offline {
-                reason: reason.clone(),
-            }));
-            while let Some(cmd) = rx.recv().await {
-                match cmd {
-                    PandoCmd::Ask { turn, .. } => {
-                        let _ = tx.send(Input::AskFailed {
-                            turn,
-                            offline: true,
-                            error: reason.clone(),
-                        });
+    let mut task = PandoTask {
+        cfg,
+        decider: Arc::new(decider),
+        rx,
+        tx,
+        held: None,
+    };
+    let data = services::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let mut delay = SERVE_RETRY_MIN;
+    loop {
+        let began = Instant::now();
+        let mut server = None;
+        let _ = task.tx.send(Input::Pando(PandoStatus::Connecting));
+        let next = match ServeSpec::from_config(&task.cfg, &data) {
+            None => task.connected(None, None).await,
+            Some(spec) => match ServeProcess::spawn(spec) {
+                Err(e) => Next::ServerGone(e),
+                Ok(p) => {
+                    let p = server.insert(p);
+                    match task.until(p.wait_ready(), None).await {
+                        Err(next) => next,
+                        Ok(Err(e)) => Next::ServerGone(e),
+                        Ok(Ok(url)) => task.connected(Some(url), Some(p)).await,
                     }
-                    // A `[decision] base_url` override may still answer without Pando.
-                    PandoCmd::Decide { turn, req } => {
-                        let r = reason.clone();
-                        spawn_decision(&decider, &tx, turn, req, move || async move { Err(r) });
-                    }
-                    PandoCmd::Models { reply } => {
-                        let _ = reply.send(Err(reason.clone()));
-                    }
-                    PandoCmd::Cancel | PandoCmd::Reset | PandoCmd::SetModel(_) => {}
+                }
+            },
+        };
+        if let Some(p) = server {
+            p.stop().await;
+        }
+        let next = match next {
+            Next::ServerGone(reason) => {
+                if began.elapsed() > SERVE_RETRY_MAX {
+                    delay = SERVE_RETRY_MIN;
+                }
+                warn!("{reason}; trying again in {delay:?}");
+                task.offline(&reason);
+                let wait = tokio::time::sleep(delay);
+                delay = (delay * 2).min(SERVE_RETRY_MAX);
+                match task.until(wait, Some(&reason)).await {
+                    Ok(()) => continue,
+                    Err(next) => next,
                 }
             }
-            return;
+            next => next,
+        };
+        match next {
+            Next::Reconnect(cfg) => {
+                task.cfg = *cfg;
+                delay = SERVE_RETRY_MIN;
+            }
+            Next::Closed | Next::ServerGone(_) => return,
         }
-    };
-    if decider.enabled() {
-        let (d, c, dtx) = (decider.clone(), conv.clone(), tx.clone());
-        tokio::spawn(async move {
+    }
+}
+
+impl PandoTask {
+    /// Reports Pando as offline and fails the held question.
+    fn offline(&mut self, reason: &str) {
+        let _ = self.tx.send(Input::Pando(PandoStatus::Offline {
+            reason: reason.to_owned(),
+        }));
+        if let Some((turn, _)) = self.held.take() {
+            self.ask_failed(turn, reason);
+        }
+    }
+
+    fn ask_failed(&self, turn: u64, reason: &str) {
+        let _ = self.tx.send(Input::AskFailed {
+            turn,
+            offline: true,
+            error: reason.to_owned(),
+        });
+    }
+
+    /// Serves commands without a connection until `fut` ends. `offline` = why there is none;
+    /// `None` = the server is starting, so a question is held instead of refused.
+    async fn until<F: Future>(&mut self, fut: F, offline: Option<&str>) -> Result<F::Output, Next> {
+        tokio::pin!(fut);
+        let reason = offline.unwrap_or("Pando is starting");
+        loop {
+            let cmd = tokio::select! {
+                out = &mut fut => return Ok(out),
+                cmd = self.rx.recv() => cmd.ok_or(Next::Closed)?,
+            };
+            match cmd {
+                PandoCmd::Ask { turn, ask } if offline.is_none() => {
+                    self.held = Some((turn, ask));
+                }
+                PandoCmd::Ask { turn, .. } => self.ask_failed(turn, reason),
+                // A `[decision] base_url` override may still answer without Pando.
+                PandoCmd::Decide { turn, req } => {
+                    let r = reason.to_owned();
+                    spawn_decision(
+                        &self.decider,
+                        &self.tx,
+                        turn,
+                        req,
+                        move || async move { Err(r) },
+                    );
+                }
+                PandoCmd::Models { reply } => {
+                    let _ = reply.send(Err(reason.to_owned()));
+                }
+                PandoCmd::Cancel => self.held = None,
+                PandoCmd::Reset => {
+                    let file = services::session_file(&self.cfg);
+                    if let Err(e) = pal_pando::SessionStore::new(file).clear() {
+                        warn!("pando reset failed: {e}");
+                    }
+                }
+                PandoCmd::SetModel(model) => self.cfg.model = model,
+                PandoCmd::Reconnect(cfg) => return Err(Next::Reconnect(cfg)),
+            }
+        }
+    }
+
+    /// One connection: to `served` (Pal's own server) or wherever the config says. Requests
+    /// go one at a time, each reply pumped back to the director tagged with its turn, status
+    /// changes forwarded.
+    async fn connected(
+        &mut self,
+        served: Option<String>,
+        mut server: Option<&mut ServeProcess>,
+    ) -> Next {
+        let cfg = services::pando_config(&self.cfg, served);
+        let conv = match pal_pando::Conversation::connect(cfg).await {
+            Ok(c) => c,
+            Err(e) => {
+                let reason = e.to_string();
+                warn!("pando conversation unavailable: {reason}");
+                self.offline(&reason);
+                return match self
+                    .until(std::future::pending::<Next>(), Some(&reason))
+                    .await
+                {
+                    Ok(next) | Err(next) => next,
+                };
+            }
+        };
+        let system_one = self.start_system_one(&conv);
+        let mut watch = conv.status_watch();
+        let _ = self.tx.send(Input::Pando(watch.current()));
+        let stx = self.tx.clone();
+        let watcher = tokio::spawn(async move {
+            while let Some(s) = watch.changed().await {
+                info!(status = ?s, "pando status");
+                if stx.send(Input::Pando(s)).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut last_turn = None;
+        if let Some((turn, ask)) = self.held.take() {
+            last_turn = Some(turn);
+            self.ask(&conv, turn, ask).await;
+        }
+        let next = loop {
+            let server_exit = async {
+                match server.as_deref_mut() {
+                    Some(s) => s.exited().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let cmd = tokio::select! {
+                reason = server_exit => break Next::ServerGone(reason),
+                cmd = self.rx.recv() => cmd,
+            };
+            match cmd {
+                None => break Next::Closed,
+                Some(PandoCmd::Reconnect(cfg)) => break Next::Reconnect(cfg),
+                Some(PandoCmd::Ask { turn, ask }) => {
+                    last_turn = Some(turn);
+                    self.ask(&conv, turn, ask).await;
+                }
+                Some(PandoCmd::Decide { turn, req }) => {
+                    let c = conv.clone();
+                    spawn_decision(&self.decider, &self.tx, turn, req, move || {
+                        fetch_decision_config(c)
+                    });
+                }
+                Some(PandoCmd::Models { reply }) => {
+                    let c = conv.clone();
+                    tokio::spawn(async move {
+                        let r = c
+                            .list_models()
+                            .await
+                            .map(|l| model_choices(&l))
+                            .map_err(|e| e.to_string());
+                        let _ = reply.send(r);
+                    });
+                }
+                Some(PandoCmd::SetModel(model)) => {
+                    info!(?model, "pando model changed");
+                    self.cfg.model.clone_from(&model);
+                    conv.set_model(model);
+                }
+                Some(PandoCmd::Cancel) => conv.cancel().await,
+                Some(PandoCmd::Reset) => {
+                    if let Err(e) = conv.reset().await {
+                        warn!("pando reset failed: {e}");
+                    }
+                }
+            }
+        };
+        if !matches!(next, Next::ServerGone(_)) {
+            conv.cancel().await;
+        }
+        // Nothing of this connection may report after the next one starts.
+        for t in [Some(watcher), system_one].into_iter().flatten() {
+            t.abort();
+            let _ = t.await;
+        }
+        // Ends a turn still waiting for an answer (ignored when it already ended).
+        if let (Some(turn), Next::Reconnect(_)) = (last_turn, &next) {
+            let _ = self.tx.send(Input::AskFailed {
+                turn,
+                offline: false,
+                error: "the Pando connection was changed".to_owned(),
+            });
+        }
+        next
+    }
+
+    async fn ask(&self, conv: &pal_pando::Conversation, turn: u64, ask: Ask) {
+        match conv.ask(ask).await {
+            Ok(mut replies) => {
+                let rtx = self.tx.clone();
+                tokio::spawn(async move {
+                    while let Some(ev) = replies.recv().await {
+                        if rtx.send(Input::Reply { turn, ev }).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            Err(e) => {
+                let offline = matches!(e, pal_pando::Error::Offline(_));
+                warn!(turn, "pando ask failed: {e}");
+                let _ = self.tx.send(Input::AskFailed {
+                    turn,
+                    offline,
+                    error: e.to_string(),
+                });
+            }
+        }
+    }
+
+    /// Reads this Pando's decision model and warms it up, in the background.
+    fn start_system_one(
+        &self,
+        conv: &pal_pando::Conversation,
+    ) -> Option<tokio::task::JoinHandle<()>> {
+        if !self.decider.enabled() {
+            let _ = self
+                .tx
+                .send(Input::DecisionStatus("off (disabled in config)".to_owned()));
+            return None;
+        }
+        let (d, c, dtx) = (self.decider.clone(), conv.clone(), self.tx.clone());
+        Some(tokio::spawn(async move {
             let status = d.refresh(|| fetch_decision_config(c)).await;
             info!(%status, "system one");
             let ready = status.starts_with("ready");
@@ -937,73 +1271,8 @@ async fn pando_loop(
                     Err(e) => warn!("system one warm-up failed: {e}"),
                 }
             }
-        });
-    } else {
-        let _ = tx.send(Input::DecisionStatus("off (disabled in config)".to_owned()));
+        }))
     }
-    let mut watch = conv.status_watch();
-    let _ = tx.send(Input::Pando(watch.current()));
-    let stx = tx.clone();
-    let watcher = tokio::spawn(async move {
-        while let Some(s) = watch.changed().await {
-            info!(status = ?s, "pando status");
-            if stx.send(Input::Pando(s)).is_err() {
-                break;
-            }
-        }
-    });
-    while let Some(cmd) = rx.recv().await {
-        match cmd {
-            PandoCmd::Ask { turn, ask } => match conv.ask(ask).await {
-                Ok(mut replies) => {
-                    let rtx = tx.clone();
-                    tokio::spawn(async move {
-                        while let Some(ev) = replies.recv().await {
-                            if rtx.send(Input::Reply { turn, ev }).is_err() {
-                                break;
-                            }
-                        }
-                    });
-                }
-                Err(e) => {
-                    let offline = matches!(e, pal_pando::Error::Offline(_));
-                    warn!(turn, "pando ask failed: {e}");
-                    let _ = tx.send(Input::AskFailed {
-                        turn,
-                        offline,
-                        error: e.to_string(),
-                    });
-                }
-            },
-            PandoCmd::Decide { turn, req } => {
-                let c = conv.clone();
-                spawn_decision(&decider, &tx, turn, req, move || fetch_decision_config(c));
-            }
-            PandoCmd::Models { reply } => {
-                let c = conv.clone();
-                tokio::spawn(async move {
-                    let r = c
-                        .list_models()
-                        .await
-                        .map(|l| model_choices(&l))
-                        .map_err(|e| e.to_string());
-                    let _ = reply.send(r);
-                });
-            }
-            PandoCmd::SetModel(model) => {
-                info!(?model, "pando model changed");
-                conv.set_model(model);
-            }
-            PandoCmd::Cancel => conv.cancel().await,
-            PandoCmd::Reset => {
-                if let Err(e) = conv.reset().await {
-                    warn!("pando reset failed: {e}");
-                }
-            }
-        }
-    }
-    conv.cancel().await;
-    watcher.abort();
 }
 
 /// Most models `pando_models` reports (keeps the IPC answer well under its line limit).
@@ -1094,6 +1363,7 @@ async fn director_loop(
                         Ok(path) => info!(path = %path.display(), "tray: settings opened"),
                         Err(e) => warn!("tray: cannot open settings: {e}"),
                     },
+                    Input::Tray(TrayEvent::Folder(f)) => core.set_folder(f),
                     Input::Tray(TrayEvent::Quit) => {
                         info!("tray: quit");
                         let _ = quit.send(true);
@@ -1103,9 +1373,10 @@ async fn director_loop(
                             TrayEvent::ToggleVisible => Command::Toggle,
                             TrayEvent::Talk => Command::Talk,
                             TrayEvent::Colour(c) => Command::Colour { name: c.as_str().to_owned() },
-                            TrayEvent::Quit | TrayEvent::Settings | TrayEvent::Status(_) => {
-                                Command::Status
-                            }
+                            TrayEvent::Quit
+                            | TrayEvent::Settings
+                            | TrayEvent::Folder(_)
+                            | TrayEvent::Status(_) => Command::Status,
                         };
                         info!(cmd = cmd.name(), "tray action");
                         if let Err(e) = core.apply(&cmd) {
@@ -1336,6 +1607,88 @@ mod tests {
         );
         assert_eq!(c.tray_model().colour, Colour::Menta);
         Ok(())
+    }
+
+    #[test]
+    fn folder_command_switches_and_persists() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let mut c = core_at(path.clone());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        c.pando_tx = Some(tx);
+        // Written by settings after the daemon started, together with a restart-only change.
+        let mut on_disk = c.config.clone();
+        on_disk.voice.end_of_speech_ms = 900;
+        on_disk.pando_serve.folders.push(pal_config::PandoFolder {
+            name: "Work".to_owned(),
+            path: "/srv/work".into(),
+        });
+        on_disk.save(&path)?;
+        assert!(c.use_folder(Some("nope")).is_err());
+        assert!(rx.try_recv().is_err());
+        assert!(c.use_folder(Some("work"))?.contains("/srv/work"));
+        assert!(matches!(rx.try_recv()?, PandoCmd::Reconnect(n)
+            if n.pando_serve.active.as_deref() == Some(Path::new("/srv/work"))));
+        assert_eq!(c.snapshot().pando_folder, "Work (/srv/work)");
+        assert_eq!(c.tray_model().folder, Some("/srv/work".into()));
+        let saved = Config::load_or_create(&path)?;
+        assert_eq!(saved.pando_serve.active, Some("/srv/work".into()));
+        assert_eq!(saved.voice.end_of_speech_ms, 900);
+        // Same folder again: the server is left alone.
+        c.use_folder(Some("/srv/work"))?;
+        assert!(rx.try_recv().is_err());
+        c.use_folder(None)?;
+        assert!(matches!(rx.try_recv()?, PandoCmd::Reconnect(n)
+            if n.pando_serve.active.is_none()));
+        assert_eq!(Config::load_or_create(&path)?.pando_serve.active, None);
+        assert_eq!(c.snapshot().pando_folder, "");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn held_question_while_the_server_starts() {
+        let (cmd_tx, rx) = mpsc::unbounded_channel();
+        let (tx, mut inputs) = mpsc::unbounded_channel();
+        let config = Config::default();
+        let mut t = PandoTask {
+            decider: Arc::new(Decider::new(config.decision.clone())),
+            cfg: config.clone(),
+            rx,
+            tx,
+            held: None,
+        };
+        let ask = |turn| PandoCmd::Ask {
+            turn,
+            ask: Ask::default(),
+        };
+        let pause = || tokio::time::sleep(Duration::from_millis(30));
+        let _ = cmd_tx.send(ask(1));
+        assert!(t.until(pause(), None).await.is_ok());
+        assert!(matches!(t.held, Some((1, _))));
+        assert!(inputs.try_recv().is_err());
+        // The start failed: the held question fails, later ones at once.
+        t.offline("bad config");
+        assert!(matches!(
+            inputs.try_recv(),
+            Ok(Input::Pando(PandoStatus::Offline { .. }))
+        ));
+        assert!(matches!(
+            inputs.try_recv(),
+            Ok(Input::AskFailed { turn: 1, .. })
+        ));
+        let _ = cmd_tx.send(ask(2));
+        assert!(t.until(pause(), Some("bad config")).await.is_ok());
+        assert!(matches!(
+            inputs.try_recv(),
+            Ok(Input::AskFailed { turn: 2, .. })
+        ));
+        let _ = cmd_tx.send(PandoCmd::Reconnect(Box::new(config)));
+        assert!(matches!(
+            t.until(pause(), None).await,
+            Err(Next::Reconnect(_))
+        ));
+        drop(cmd_tx);
+        assert!(matches!(t.until(pause(), None).await, Err(Next::Closed)));
     }
 
     #[test]

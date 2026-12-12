@@ -76,16 +76,20 @@ Rules for AI agents working in this repository.
   lookup for display, memory export parsing; unit-tested), `preview.rs` (character preview
   via pal-character), `app.rs` (cosmic `Application`, nav bar pages, IPC on tokio's blocking
   pool), `main.rs`. libcosmic is a git dependency pinned to one rev with
-  `default-features = false, features = ["wayland", "tokio"]` (no a11y, dbus-config, x11,
-  portals); bump deliberately. It never links pal-memory or the voice crates: memory is read
+  `default-features = false, features = ["wayland", "tokio", "xdg-portal"]` (portal = folder
+  chooser; no a11y, dbus-config, x11); bump deliberately. It never links pal-memory or the voice crates: memory is read
   and edited over IPC (`memory export` / `forget #id`).
 - `crates/pal/src/settings.rs` — `pal settings` / tray "Settings…": spawns `pal-settings`
   (next to `pal`, else `PATH`) detached (own process group, reaped by a thread), no shell.
 - `crates/pal/src/reload.rs` — `ReloadPlan`: IPC `reload_config` re-reads `config.toml`;
-  colour, `[context]`, `model`, `memory.log_utterances` and `hotkey_help` apply live; voice,
-  Pando endpoint/profile, memory on/off, `[decision]` and unknown sections are reported as
-  "restart needed". `pal colour` / tray colour now persist only the colour (re-read the file)
+  colour, `[context]`, `model`, `memory.log_utterances`, `hotkey_help` and the Pando connection
+  (`[pando_serve]`, endpoint, profile) apply live; voice, memory on/off, `[decision]` and
+  unknown sections are reported as "restart needed". `pal colour` / tray colour now persist only the colour (re-read the file)
   so they never overwrite restart-only edits made by settings.
+- `crates/pal/src/pando_serve.rs` — the `pando serve` Pal runs in the active
+  `[pando_serve]` folder (`ServeProcess`: free port, registry + `/health` readiness, SIGTERM then
+  SIGKILL, dies with the daemon). Owned by `daemon.rs::pando_loop`, which stops the old server
+  before starting the next. Never signal a Pando that Pal did not start.
 - `crates/pal-voice/` — voice supervisor: `pando-stt`/`pando-tts` worker processes over
   voice-proto, mic capture/playback (`audio`), energy VAD, fake worker for tests.
 - `crates/pal-pando/` — Pando conversation: discovery, chat SSE, sentence streaming, cancel,
@@ -132,7 +136,8 @@ Rules for AI agents working in this repository.
   character state), `pal colour <name>` (live + saved to config.toml), `pal doctor`,
   `pal ask [--silent] [--json] "<text>"` (full turn from text, prints answer + timings),
   `pal say "<text>"` (TTS only), `pal memory list|forget <words|#id>|export`,
-  `pal settings` (window), `pal llm-models [words]` (Pando chat models), `pal reload-config` (daemon re-reads config.toml).
+  `pal settings` (window), `pal llm-models [words]` (Pando chat models),
+  `pal folder [list|use <name|path>|off]` (folder of Pal's `pando serve`), `pal reload-config` (daemon re-reads config.toml).
 - Voice workers: config `[voice]` → `PANDO_PAL_STT_WORKER`/`PANDO_PAL_TTS_WORKER` → next to
   `pal` → `PATH`. Models: config → `$XDG_DATA_HOME/pando-pal/models` → pando-assistant's
   models dir (read-only fallback). `pal ask` / `pal say` play audio on the real speakers:
@@ -146,7 +151,8 @@ Rules for AI agents working in this repository.
   to a scratch dir so the real socket and `~/.config/pando-pal` are untouched. From an agent
   shell add `WAYLAND_DISPLAY=wayland-1 XDG_RUNTIME_DIR=/run/user/$(id -u)`; with no monitor
   the overlay reports no outputs and the character stays unplaced. Kill only the daemon you
-  started.
+  started. Pal's `pando serve` inherits `XDG_CONFIG_HOME`: link `pando` in the scratch config
+  dir to `~/.config/pando` or its providers have no credentials.
 - Settings window: `target/debug/pal-settings` (or `pal settings`). With no monitor the
   window is created (xdg_toplevel) but never mapped; check start-up with the isolated env
   above plus `PAL_LOG=info,pal_settings=debug timeout 8 target/debug/pal-settings` (logs

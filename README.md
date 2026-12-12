@@ -76,7 +76,9 @@ sandboxed apps, so Pal could neither float over the desktop nor perch on windows
   config at the binaries; then restart `pal daemon`. If it says a model is missing, open
   pando-assistant once to download its models (Pal reuses
   `~/.local/share/pando-assistant/models`), or set `[voice] models_dir`.
-- **Pando not found:** start Pando, or set `pando_endpoint` in the config / settings.
+- **Pando not found:** choose a folder in settings > Pando so Pal runs Pando itself, start Pando
+  yourself, or set `pando_endpoint`. When Pal's own Pando fails, `pal status` says why and its
+  output is in `~/.local/share/pando-pal/pando-serve.log`.
 - **The character does not follow windows:** window tracking needs COSMIC; elsewhere Pal
   stays on the screen edge.
 - **Verbose logs:** `PAL_LOG=debug pal daemon`.
@@ -99,7 +101,7 @@ From source:
 ```sh
 # Debian/Ubuntu/Pop!_OS build dependencies
 sudo apt install pkg-config libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev
-cargo build --release          # needs SSH access to the pando-assistant repository
+cargo build --release
 target/release/pal daemon &    # one per session; socket at $XDG_RUNTIME_DIR/pando-pal.sock
 target/release/pal status      # also: talk, toggle, show, hide, doctor
 target/release/pal colour menta   # alamo, coral, menta, cielo, lila, grafito (saved)
@@ -116,7 +118,7 @@ Drag the character with the mouse and drop it on a window's title bar to perch t
 follows the window and hides when the window is minimised, on another workspace, covered or
 behind a fullscreen app. Drop it anywhere else and it falls to the bottom of the screen.
 Clicking it starts listening; clicking while it thinks or speaks interrupts it and listens
-again. The tray icon (COSMIC status area applet) has Show/Hide, Talk, Colour and Quit; its
+again. The tray icon (COSMIC status area applet) has Show/Hide, Talk, Colour, Pando folder and Quit; its
 tooltip says when Pando waits for your approval. Window tracking needs COSMIC; elsewhere
 Pal stays on the screen edge.
 
@@ -124,9 +126,27 @@ To change the model that answers, open `pal settings` > Pando and pick a fast mo
 any other model of your Pando (`pal llm-models [words]` lists them too). It applies from the
 next question.
 
+### Pando folders
+
+Pando takes its configuration from the folder it runs in (`.pando.toml` there, on top of your
+global one). Pal can run it for you: in `pal settings` > Pando, add one or more folders (type
+the path or use Browse…), choose one and save. Pal starts `pando serve` in it, on a free local
+port. Choosing another folder stops that server and starts a new one there, without restarting
+Pal; it takes a few seconds, and a question asked meanwhile waits for it. Each folder keeps its
+own conversation.
+
+Once the folders are listed, switch from the tray ("Pando folder") or the command line:
+`pal folder` (list), `pal folder use <name>`, `pal folder off`.
+
+With no folder chosen (the default) Pal starts nothing and uses a Pando that is already
+running. Pal only ever stops the server it started, also when Pal quits or crashes. Pando
+creates `.pando/` and `docs/` in the folders it runs in.
+
 Configuration lives in `~/.config/pando-pal/config.toml` (created with defaults on first
 run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), Pando endpoint
-override (`pando_endpoint`), `model` and `pando_profile` (`voice` by default: Pando skips its
+override (`pando_endpoint`, not used while a folder is active), `[pando_serve]` (`active` =
+path of the folder in use, `command` = `pando` binary when it is not on `PATH`, and one
+`[[pando_serve.folders]]` with `name` and `path` per folder), `model` and `pando_profile` (`voice` by default: Pando skips its
 slow pre-processing for Pal's turns; empty string = off), `[voice]` (`stt_worker`, `tts_worker`,
 `models_dir`, `voice`, `language`, `end_of_speech_ms`), `[memory]` (`enabled`,
 `log_utterances`), `[decision]` (`enabled`, `timeout_ms`, optional `base_url`/`model`: the
@@ -138,11 +158,11 @@ talk hotkey in COSMIC Settings > Keyboard > Custom shortcuts to `pal talk`.
 Settings window: `pal settings` (or the tray's "Settings…") starts `pal-settings`, a
 libcosmic window in its own process (the `pal-settings` binary must sit next to `pal` or be
 on `PATH`). Pages: Appearance (colour with a live preview), Voice (workers found, voice,
-language, end-of-speech pause), Pando (endpoint, model, connection status), Context (window
+language, end-of-speech pause), Pando (folder, endpoint, model, connection status), Context (window
 title toggle, excluded apps), Memory (facts, aliases, shortcuts; delete facts; export JSON;
 pause learning), Hotkey (how to bind `pal talk`) and About. Save writes `config.toml` and
-asks the daemon to reload it: colour, context and pause learning apply at once; voice,
-Pando and memory on/off apply after restarting `pal daemon` (the window says so).
+asks the daemon to reload it: colour, context, pause learning and everything about Pando apply at once;
+voice and memory on/off apply after restarting `pal daemon` (the window says so).
 
 ## Building packages
 

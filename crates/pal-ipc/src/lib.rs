@@ -63,9 +63,15 @@ pub enum Command {
         key: Option<String>,
     },
     /// Re-read `config.toml` and apply what can change live (colour, context, pause
-    /// learning). Answered with the state and, in `text`, what was applied and what needs a
-    /// daemon restart (voice, Pando, memory on/off).
+    /// learning, Pando). Answered with the state and, in `text`, what was applied and what
+    /// needs a daemon restart (voice, memory on/off, decision).
     ReloadConfig,
+    /// Switch the folder Pal runs `pando serve` in: a name or path from `[pando_serve]`, or
+    /// nothing to stop Pal's server and use a running Pando. Persisted to `config.toml`.
+    PandoFolder {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// Pando's chat models (`GET /api/v1/models`), answered in `text` as a JSON array of
     /// [`ModelChoice`] (see [`parse_models`]).
     PandoModels,
@@ -86,6 +92,7 @@ impl Command {
             Command::Ask { .. } => "ask",
             Command::Memory { .. } => "memory",
             Command::ReloadConfig => "reload_config",
+            Command::PandoFolder { .. } => "pando_folder",
             Command::PandoModels => "pando_models",
         }
     }
@@ -297,6 +304,9 @@ pub struct State {
     /// Pando connection: `online (vX)`, `connecting`, `offline: <reason>`, ...
     #[serde(default)]
     pub pando: String,
+    /// Folder of the `pando serve` run by Pal: `<name> (<path>)`, empty when Pal runs none.
+    #[serde(default)]
+    pub pando_folder: String,
     /// Fast memory: `ok (N facts, M shortcuts)`, `off`, `error: <reason>`.
     #[serde(default)]
     pub memory: String,
@@ -502,6 +512,7 @@ mod tests {
                 ..Latency::default()
             },
             decision: "ready (tev1:0.8b)".to_owned(),
+            pando_folder: "work (/srv/work)".to_owned(),
         }
     }
 
