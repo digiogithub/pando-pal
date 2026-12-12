@@ -805,7 +805,7 @@ mod tests {
                 model: "tev1:0.8b".to_owned(),
                 api_key_set: key_set,
                 api_key_masked: if key_set {
-                    "••••24nb".into()
+                    "••••abcd".into()
                 } else {
                     String::new()
                 },
@@ -1125,7 +1125,7 @@ mod tests {
             .err()
             .unwrap_or_default();
         assert!(
-            err.contains("PANDO_DECISION_API_KEY") && err.contains("••••24nb"),
+            err.contains("PANDO_DECISION_API_KEY") && err.contains("••••abcd"),
             "{err}"
         );
         // … works when the key is in the environment, and never prints it.

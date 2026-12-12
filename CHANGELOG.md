@@ -31,6 +31,8 @@ First version: an animated companion on the COSMIC desktop that talks with you.
 - **Model picker.** The Pando settings page lists fast voice models (Claude Haiku 5.5, GPT-6
   Luna, MAI Code 2) and searches every model Pando has; `pal llm-models [words]` prints them.
   A new model applies from the next question, without restarting the daemon.
+- **Release pipeline.** GitHub Actions builds the `.deb` and the AppImage for a `v*` tag and
+  prepares a draft release with `SHA256SUMS`.
 - **M4 — packaging.** `.deb` and AppImage built by `scripts/package.sh` (cargo-packager,
   ADR 0002) with menu entries, icons generated from the character, a per-user autostart
   (`pal autostart enable|disable|status`), an optional systemd user unit, MIT licence and

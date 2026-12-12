@@ -4,6 +4,10 @@
 - Milestone: M0 (proposal §5, §6; ADR 0001)
 - Result: **pass**. All six library crates compile, link and run from the `pal` workspace.
 
+
+> Update 2026-12-12: the repository is public; the dependency now uses its HTTPS URL and
+> `.cargo/config.toml` was removed. The SSH notes below are historical.
+
 ## Setup
 
 - pando-assistant rev `282797ca40c4bc826d48936c0fdbf1cfe1a542f9` (same as `main` HEAD of the

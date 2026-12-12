@@ -26,12 +26,12 @@ tempfile = "3"
 
 # pando-assistant crates (ADR 0001): git dependency pinned to one rev. Bump all together.
 # The workers pando-stt / pando-tts are never dependencies of pal (ADR 0007 there).
-voice-proto = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
-speech = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
-models = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9", default-features = false }
-pando-client = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9", default-features = false }
-decide = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
-audio = { git = "ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+voice-proto = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+speech = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+models = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9", default-features = false }
+pando-client = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9", default-features = false }
+decide = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+audio = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

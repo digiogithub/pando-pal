@@ -22,9 +22,10 @@ forwards the request to a running Pando instance using Pando's own LLM configura
 
 ## Install
 
-Linux x86_64 on Wayland (COSMIC recommended). Packages are built locally with
-`scripts/package.sh` into `target/packages/` (see "Building packages"); nothing is published
-yet.
+Linux x86_64 on Wayland (COSMIC recommended). Download the `.deb` or the
+AppImage from [Releases](https://github.com/digiogithub/pando-pal/releases) and check it with
+`sha256sum -c --ignore-missing SHA256SUMS`. If there is no release yet, build the packages with
+`scripts/package.sh` (see "Building packages").
 
 **.deb (Debian/Ubuntu/Pop!_OS):**
 

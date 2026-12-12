@@ -25,7 +25,8 @@ Rules for AI agents working in this repository.
 - Packaging (docs/adr/0002-packaging.md): `.deb` + AppImage only. Never bundle
   `pando-stt` / `pando-tts` or models; the `.deb` recommends `pando-assistant (>= 0.1.0)`.
   Debian package name `pando-pal`. Autostart is per-user opt-in (`pal autostart`), never
-  `/etc/xdg/autostart`. Nothing is signed or published from here.
+  `/etc/xdg/autostart`. Nothing is signed. Releases
+  come only from `.github/workflows/release.yml`.
 
 ## Conventions
 - Everything in the repository is in English (code, comments, docs, commit messages).
@@ -41,7 +42,8 @@ Rules for AI agents working in this repository.
   Spikes are excluded from the Cargo workspace.
 - `Cargo.toml` — workspace root (resolver 3, edition 2024, MIT, shared lints: `unwrap_used` /
   `expect_used` denied). pando-assistant crates are declared once here, pinned to one `rev`;
-  bump them together. `.cargo/config.toml` sets `git-fetch-with-cli` (SSH host alias).
+  bump them together. They come from the public
+  `https://github.com/digiogithub/pando-desktop-assistant.git`, so CI needs no key.
   `rust-toolchain.toml` matches pando-assistant's.
 - `crates/pal/` — the `pal` binary: `main.rs` (clap CLI), `daemon.rs` (single-instance lock,
   stale-socket cleanup, IPC server, the director task that owns all state and wires overlay +
@@ -106,6 +108,16 @@ Rules for AI agents working in this repository.
 - `docs/spikes/` — spike reports (S3 = reuse/build of pando-assistant crates).
 - `docs/m1-design.md` (M1 contracts), `docs/m2-design.md` (voice/Pando/memory contracts),
   `docs/m1-checklist.md` (manual checklist: M1 visuals + "Voice (M2)").
+
+## CI and releases
+- Remote: `digiogithub/pando-pal` (private). Tags, releases and the visibility of the
+  repository are José's decisions: never create or change them without José's approval.
+- `.github/workflows/ci.yml`: fmt, clippy and test on pushes to `main` and pull requests
+  (skipped for docs-only changes). Keep it equal to the gates in `.sluice.toml`.
+- `.github/workflows/release.yml`: Linux x86_64 `.deb` + AppImage through
+  `scripts/package.sh`. A `vX.Y.Z` tag (equal to the workspace version) creates a **draft**
+  release with both packages and `SHA256SUMS`; `workflow_dispatch` is a dry run that only
+  keeps workflow artifacts.
 
 ## Commands
 - Cargo lives at `~/.cargo/bin/cargo` (often not on PATH in agent shells).

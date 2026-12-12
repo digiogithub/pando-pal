@@ -535,7 +535,7 @@ dependencies = [
 [[package]]
 name = "audio"
 version = "0.1.0"
-source = "git+ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
 dependencies = [
  "audioadapter-buffers",
  "cpal",
@@ -1670,7 +1670,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 [[package]]
 name = "decide"
 version = "0.1.0"
-source = "git+ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
 dependencies = [
  "serde",
  "serde_json",
@@ -4050,7 +4050,7 @@ dependencies = [
 [[package]]
 name = "models"
 version = "0.1.0"
-source = "git+ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
 dependencies = [
  "bzip2",
  "directories",
@@ -4789,7 +4789,7 @@ checksum = "6e6eb142958d64335fb0e345c5b9ead2ecd6fc438c307e9d7d3c4fd428dbaf12"
 [[package]]
 name = "pando-client"
 version = "0.1.0"
-source = "git+ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
 dependencies = [
  "reqwest",
  "serde",
@@ -6247,7 +6247,7 @@ dependencies = [
 [[package]]
 name = "speech"
 version = "0.1.0"
-source = "git+ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
 
 [[package]]
 name = "spin"
@@ -7105,7 +7105,7 @@ dependencies = [
 [[package]]
 name = "voice-proto"
 version = "0.1.0"
-source = "git+ssh://git@github.com-josedigio/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
 dependencies = [
  "postcard",
  "serde",

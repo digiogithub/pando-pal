@@ -1,4 +1,0 @@
-[net]
-# The pando-assistant git dependency uses an SSH host alias (github.com-josedigio) from
-# ~/.ssh/config, which only the system git understands.
-git-fetch-with-cli = true

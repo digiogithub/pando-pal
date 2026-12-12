@@ -1,0 +1,113 @@
+name: release
+
+# Linux x86_64 packages (.deb + AppImage, ADR 0002). Nothing is signed; integrity comes from
+# SHA256SUMS.
+#
+#   push of a tag `vX.Y.Z` : build, then create a DRAFT GitHub release with both packages and
+#                            SHA256SUMS. A person reviews and publishes the draft.
+#   workflow_dispatch      : dry run. Same build, files kept as workflow artifacts, no release.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  CARGO_PACKAGER_VERSION: 0.11.8
+
+jobs:
+  linux:
+    name: linux (x86_64)
+    # Also the glibc baseline of the packages (2.39, same as Pop!_OS 24.04).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag must equal the workspace version
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          ws=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          [ "$GITHUB_REF_NAME" = "v$ws" ] \
+            || { echo "::error::tag $GITHUB_REF_NAME != workspace version $ws"; exit 1; }
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc g++ clang libclang-dev pkg-config libasound2-dev libpipewire-0.3-dev \
+            libspa-0.2-dev libwayland-dev libxkbcommon-dev libfontconfig-dev libfreetype-dev \
+            libfuse2t64 file binutils
+
+      - name: Install the Rust toolchain of rust-toolchain.toml
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager@${{ env.CARGO_PACKAGER_VERSION }}
+
+      # Release build, GPL symbol gate, licence allow-list + third-party notices, packages.
+      - name: Build the packages
+        run: scripts/package.sh
+
+      - name: Check the packages
+        run: |
+          set -euo pipefail
+          cd target/packages
+          deb=$(ls pando-pal_*_amd64.deb)
+          img=$(ls pando-pal_*_x86_64.AppImage)
+          dpkg-deb -I "$deb"
+          dpkg-deb -c "$deb" | grep -q 'usr/share/doc/pando-pal/THIRD-PARTY-LICENSES.txt'
+          # Installs with the declared dependencies only, and both packages run.
+          sudo apt-get install -y --no-install-recommends "./$deb"
+          pal --version
+          APPIMAGE_EXTRACT_AND_RUN=1 "./$img" --version
+          sha256sum "$deb" "$img" > SHA256SUMS
+          cat SHA256SUMS
+          ls -l
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: dist-linux
+          path: |
+            target/packages/*.deb
+            target/packages/*.AppImage
+            target/packages/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: draft release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: linux
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: dist-linux
+          path: release
+
+      - name: Verify checksums
+        working-directory: release
+        run: sha256sum -c SHA256SUMS
+
+      - name: Create the draft release
+        run: |
+          set -euo pipefail
+          flags=(--draft --generate-notes --verify-tag --title "Pando Pal ${GITHUB_REF_NAME#v}")
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "${flags[@]}" release/*

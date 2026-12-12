@@ -49,7 +49,9 @@ Pal uses). The target desktop is COSMIC on Wayland.
    running `pal` or, inside an AppImage, at `$APPIMAGE`. A systemd user unit
    (`/usr/lib/systemd/user/pando-pal.service`, `systemctl --user enable --now pando-pal`) is
    shipped as an alternative; use one or the other.
-7. **Nothing is signed or published** by the local script; a release workflow is future work.
+7. **Nothing is signed or published** by the local script. `.github/workflows/release.yml`
+   (2026-12-12) runs it on a `v*` tag and creates a draft GitHub release; packages are unsigned
+   and come with `SHA256SUMS`.
 
 ## Installed layout (.deb)
 

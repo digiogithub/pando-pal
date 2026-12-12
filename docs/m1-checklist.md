@@ -29,7 +29,7 @@ the outputs at every step; use it when something looks wrong.
 
 COSMIC Settings → Keyboard → Keyboard shortcuts → Custom shortcuts → Add shortcut:
 name `Pal talk`, command `pal talk` (absolute path if `pal` is not on `PATH`, e.g.
-`/home/sevir/.cargo/bin/pal talk` or the `target/release/pal` path), then press the key
+`/home/<you>/.cargo/bin/pal talk` or the `target/release/pal` path), then press the key
 combination. In M1 `talk` only toggles the listening pose (voice arrives in M2).
 
 ## Checks
