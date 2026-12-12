@@ -68,6 +68,9 @@ done
 # Legal files: Debian copyright + third-party notices (fails on a non-allowed licence).
 rm -rf "$STAGE"
 mkdir -p "$STAGE/legal" "$OUT"
+# third_party.py reads `cargo metadata --offline`, which also needs the dev-dependencies: a clean
+# machine only has what the release build downloaded.
+"$CARGO" fetch --locked --target x86_64-unknown-linux-gnu
 CARGO="$CARGO" python3 scripts/third_party.py "$STAGE/legal" pal pal-settings
 {
   cat <<HDR
