@@ -110,7 +110,7 @@ Rules for AI agents working in this repository.
   `docs/m1-checklist.md` (manual checklist: M1 visuals + "Voice (M2)").
 
 ## CI and releases
-- Remote: `digiogithub/pando-pal` (private). Tags, releases and the visibility of the
+- Remote: `digiogithub/pando-pal` (public). Tags, releases and the visibility of the
   repository are José's decisions: never create or change them without José's approval.
 - `.github/workflows/ci.yml`: fmt, clippy and test on pushes to `main` and pull requests
   (skipped for docs-only changes). Keep it equal to the gates in `.sluice.toml`.
