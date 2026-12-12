@@ -121,7 +121,8 @@ Pal stays on the screen edge.
 
 Configuration lives in `~/.config/pando-pal/config.toml` (created with defaults on first
 run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), Pando endpoint
-override (`pando_endpoint`) and `model`, `[voice]` (`stt_worker`, `tts_worker`,
+override (`pando_endpoint`), `model` and `pando_profile` (`voice` by default: Pando skips its
+slow pre-processing for Pal's turns; empty string = off), `[voice]` (`stt_worker`, `tts_worker`,
 `models_dir`, `voice`, `language`, `end_of_speech_ms`), `[memory]` (`enabled`,
 `log_utterances`), `[decision]` (`enabled`, `timeout_ms`, optional `base_url`/`model`: the
 System One fast path that classifies ambiguous commands with Pando's decision model, or a

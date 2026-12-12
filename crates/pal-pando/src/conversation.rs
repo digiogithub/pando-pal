@@ -8,8 +8,8 @@ use pando_client::chat::{PermissionRequest, QuestionRequest};
 use pando_client::connection::Snapshot;
 use pando_client::events::DecisionModelConfig;
 use pando_client::{
-    ChatEvent, ChatStream, ConnectionOptions, ConnectionService, ConnectionState, Discovery,
-    PandoClient,
+    ChatEvent, ConnectionOptions, ConnectionService, ConnectionState, Discovery, PandoClient,
+    SseStream,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -34,6 +34,9 @@ pub struct PandoConfig {
     pub endpoint: Option<String>,
     /// Model id passed to Pando per request. `None` (default) = Pando decides.
     pub model: Option<String>,
+    /// Chat profile sent per request (`"voice"`). `None` = Pando's full pipeline. Pando
+    /// v1.10.0 and older ignore it, so keep `model` set as the fallback for them.
+    pub profile: Option<String>,
     /// File holding the persistent session id (in Pal's data dir).
     pub session_file: PathBuf,
     /// Pando's local CA. `None` = `~/.config/pando/tls/ca.crt`.
@@ -52,6 +55,7 @@ impl PandoConfig {
         Self {
             endpoint: None,
             model: None,
+            profile: None,
             session_file: session_file.into(),
             ca_path: None,
             registry_dir: None,
@@ -192,6 +196,7 @@ struct Inner {
     service: ConnectionService,
     store: SessionStore,
     model: Option<String>,
+    profile: Option<String>,
     title: Option<String>,
     connect_wait: Duration,
     state: Mutex<State>,
@@ -274,6 +279,7 @@ impl Conversation {
                 service,
                 store,
                 model: cfg.model.filter(|m| !m.is_empty()),
+                profile: cfg.profile.filter(|p| !p.is_empty()),
                 title: cfg.session_title,
                 connect_wait: cfg.connect_wait,
                 state: Mutex::new(State {
@@ -325,8 +331,14 @@ impl Conversation {
         if let Some(sid) = cancelled.filter(|c| session_id.as_deref() == Some(c.as_str())) {
             wait_idle(&client, &sid).await;
         }
+        let body = chat_body(
+            session_id.as_deref(),
+            prompt,
+            self.inner.model.as_deref(),
+            self.inner.profile.as_deref(),
+        );
         let stream = client
-            .chat_stream(session_id.as_deref(), prompt, self.inner.model.as_deref())
+            .open_sse(CHAT_STREAM_PATH, Some(&body))
             .await
             .map_err(|e| self.map_error(e))?;
         let (tx, rx) = mpsc::channel(REPLY_CHANNEL);
@@ -493,11 +505,35 @@ fn describe_question(q: &QuestionRequest) -> String {
         .join(" ")
 }
 
+/// Pando's chat endpoint (same path `PandoClient::chat_stream` uses).
+const CHAT_STREAM_PATH: &str = "/api/v1/chat/stream";
+
+/// Body of `POST /api/v1/chat/stream`. Like `PandoClient::chat_stream` plus `profile`, which
+/// that client does not send yet. Empty values are left out.
+fn chat_body(
+    session_id: Option<&str>,
+    prompt: &str,
+    model: Option<&str>,
+    profile: Option<&str>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({ "prompt": prompt });
+    if let Some(s) = session_id.filter(|s| !s.is_empty()) {
+        body["sessionId"] = s.into();
+    }
+    if let Some(m) = model.filter(|m| !m.is_empty()) {
+        body["model"] = m.into();
+    }
+    if let Some(p) = profile.filter(|p| !p.is_empty()) {
+        body["profile"] = p.into();
+    }
+    body
+}
+
 /// Reads the chat stream and forwards [`ReplyEvent`]s until a terminal event.
 async fn pump(
     inner: Arc<Inner>,
     client: PandoClient,
-    mut stream: ChatStream,
+    mut stream: SseStream,
     tx: mpsc::Sender<ReplyEvent>,
     run_id: u64,
 ) {
@@ -509,8 +545,8 @@ async fn pump(
         async move { tx.send(ev).await.is_ok() }
     };
     let terminal = loop {
-        let ev = match stream.next().await {
-            Ok(Some(ev)) => ev,
+        let ev = match stream.next_event().await {
+            Ok(Some(frame)) => ChatEvent::from_sse(&frame),
             Ok(None) => {
                 inner.service.nudge();
                 break Some(ReplyEvent::Offline(

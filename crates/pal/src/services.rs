@@ -101,6 +101,7 @@ pub fn pando_config(cfg: &Config) -> pal_pando::PandoConfig {
     let mut pc = pal_pando::PandoConfig::new(session);
     pc.endpoint.clone_from(&cfg.pando_endpoint);
     pc.model.clone_from(&cfg.model);
+    pc.profile = Some(cfg.pando_profile.trim().to_owned()).filter(|p| !p.is_empty());
     pc
 }
 

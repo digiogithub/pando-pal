@@ -87,7 +87,8 @@ Rules for AI agents working in this repository.
 - `crates/pal-voice/` — voice supervisor: `pando-stt`/`pando-tts` worker processes over
   voice-proto, mic capture/playback (`audio`), energy VAD, fake worker for tests.
 - `crates/pal-pando/` — Pando conversation: discovery, chat SSE, sentence streaming, cancel,
-  voice prompt builder.
+  voice prompt builder. Chat bodies are built in `conversation.rs::chat_body` (adds
+  `"profile"`, which `pando-client` lacks) and opened with `PandoClient::open_sse`.
 - `crates/pal-memory/` — fast memory (SQLite), normaliser, intent matcher, built-ins,
   explicit learning, desktop-entry lookup (never executes anything).
 - `crates/pal/src/autostart.rs` — `pal autostart enable|disable|status`: writes/removes

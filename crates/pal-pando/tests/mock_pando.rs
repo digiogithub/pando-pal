@@ -294,6 +294,7 @@ async fn streams_deltas_into_sentences_and_persists_session() {
         assert_eq!(m.chat_bodies[0]["prompt"], json!(build_prompt(&ask)));
         assert!(m.chat_bodies[0].get("sessionId").is_none());
         assert!(m.chat_bodies[0].get("model").is_none());
+        assert!(m.chat_bodies[0].get("profile").is_none());
         assert_eq!(
             m.renames,
             vec![("sess-new-1".to_owned(), "Pando Pal".to_owned())]
@@ -363,6 +364,28 @@ async fn model_is_passed_through() {
         lock(&server.state).chat_bodies[0]["model"],
         json!("copilot.gpt-6-luna")
     );
+}
+
+#[tokio::test]
+async fn profile_is_sent_with_model_as_fallback() {
+    let server = serve(Some(deltas(&["Vale."]))).await;
+    let dir = tmp();
+    let mut cfg = config(&server, &dir);
+    cfg.model = Some("copilot.claude-haiku-5.5".to_owned());
+    cfg.profile = Some("voice".to_owned());
+    let conv = Conversation::connect(cfg)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let ev = collect(
+        conv.ask(Ask::new("x"))
+            .await
+            .unwrap_or_else(|e| panic!("{e}")),
+    )
+    .await;
+    assert_eq!(ev.last(), Some(&ReplyEvent::Done));
+    let m = lock(&server.state);
+    assert_eq!(m.chat_bodies[0]["profile"], json!("voice"));
+    assert_eq!(m.chat_bodies[0]["model"], json!("copilot.claude-haiku-5.5"));
 }
 
 #[tokio::test]

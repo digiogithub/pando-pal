@@ -115,6 +115,11 @@ impl Default for ContextConfig {
 /// 3.2–6.2 s with Pando's automatic routing). Written into new config files only.
 pub const SUGGESTED_VOICE_MODEL: &str = "copilot.claude-haiku-5.5";
 
+/// Pando chat profile sent with every turn (`"profile"` in `POST /api/v1/chat/stream`).
+/// `voice` skips Pando's context enricher, persona auto-select, auto-router and memory search;
+/// Pando v1.10.0 and older ignore the field.
+pub const DEFAULT_PANDO_PROFILE: &str = "voice";
+
 /// Default TTS voice (a model directory name).
 pub const DEFAULT_VOICE: &str = "piper-es_ES-davefx-medium";
 
@@ -247,6 +252,8 @@ pub struct Config {
     /// automatic routing adds seconds of latency before the first token.
     #[serde(default)]
     pub model: Option<String>,
+    /// Pando chat profile for Pal's turns; empty string = none (Pando's full pipeline).
+    pub pando_profile: String,
     /// Application context sent to Pando.
     pub context: ContextConfig,
     /// Fast memory.
@@ -264,6 +271,7 @@ impl Default for Config {
             voice: VoiceSettings::default(),
             pando_endpoint: None,
             model: Some(SUGGESTED_VOICE_MODEL.to_owned()),
+            pando_profile: DEFAULT_PANDO_PROFILE.to_owned(),
             context: ContextConfig::default(),
             memory: MemorySettings::default(),
             decision: DecisionSettings::default(),
@@ -402,6 +410,7 @@ mod tests {
     fn missing_model_key_means_pando_decides() -> Result<(), ConfigError> {
         let c = Config::parse("colour = \"menta\"\n", Path::new("x"))?;
         assert_eq!(c.model, None);
+        assert_eq!(c.pando_profile, DEFAULT_PANDO_PROFILE);
         Ok(())
     }
 

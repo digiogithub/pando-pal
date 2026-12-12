@@ -40,6 +40,9 @@ impl ReloadPlan {
         if old.model != new.model {
             plan.restart.push("model");
         }
+        if old.pando_profile != new.pando_profile {
+            plan.restart.push("pando profile");
+        }
         if old.memory.enabled != new.memory.enabled {
             plan.restart.push("memory on/off");
         }
@@ -52,6 +55,7 @@ impl ReloadPlan {
         probe.voice = old.voice.clone();
         probe.pando_endpoint.clone_from(&old.pando_endpoint);
         probe.model.clone_from(&old.model);
+        probe.pando_profile.clone_from(&old.pando_profile);
         probe.context = old.context.clone();
         probe.memory = old.memory.clone();
         probe.decision = old.decision.clone();

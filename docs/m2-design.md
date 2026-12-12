@@ -185,3 +185,15 @@ local intents still work.
   disconnect), the next ask waits for the run to stop. Measured: first delta **6.2 s** on the
   local Pando — too slow for voice; asked claude@pando (agentd #3622) about a per-request fast
   path (no context enricher / auto-router).
+- Voice profile (2026-12-12, José approved Q-L1 = A, Q-L2 = `copilot.claude-haiku-5.5`):
+  every turn sends `"profile": "voice"` (config `pando_profile`, default `voice`; empty =
+  off) **and** the configured `model`. Pando with the profile (claude@pando, `d21dfb878`,
+  `docs/voice-profile.md` there) skips enricher, persona auto-select, auto-router, tool
+  trimmer and memory search; Pando v1.10.0 and older ignore the field, so the explicit
+  model is the fallback. `pando-client` has no `profile` parameter, so `pal-pando` builds
+  the body itself and opens the SSE with `PandoClient::open_sse`. Measured 2026-12-12
+  (first `content_delta`, medians, new session / same session): voice-profile build —
+  auto 2.88 / 1.51 s, model only 2.58 / 0.94 s, profile 0.79 / 0.80 s, profile + model
+  0.84 / 0.89 s; installed Pando v1.7.0 (profile ignored) — auto 4.32 / 1.33 s, model 3.19 /
+  1.20 s, profile + model 2.63 / 1.06 s. `pal ask --silent` against the voice build: first
+  sentence 1.07–1.32 s (was 6.3 s).
