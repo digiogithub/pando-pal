@@ -5,6 +5,7 @@ on:
   push:
     branches: [main]
     paths-ignore: ["docs/**", "spikes/**", "**.md"]
+  workflow_dispatch:
   pull_request:
     paths-ignore: ["docs/**", "spikes/**", "**.md"]
 
