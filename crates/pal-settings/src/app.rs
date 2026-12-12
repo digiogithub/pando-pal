@@ -12,7 +12,7 @@ use cosmic::iced::{Alignment, Length, Subscription};
 use cosmic::widget::{self, nav_bar, settings};
 use cosmic::{ApplicationExt as _, Element, executor};
 use pal_config::{Colour, Config};
-use pal_ipc::{Command, Response, State, client};
+use pal_ipc::{Command, ModelChoice, Response, State, client};
 
 use crate::model::{
     self, DEFAULT_EXPORT, EOS_MAX_MS, EOS_MIN_MS, EOS_STEP_MS, Form, LANGUAGES, MemoryView,
@@ -87,7 +87,10 @@ pub enum Message {
     EndOfSpeech(f64),
     Endpoint(String),
     Model(String),
-    UseSuggestedModel,
+    RefreshModels,
+    PandoModels(Result<Vec<ModelChoice>, String>),
+    PickModel(String),
+    ModelSearch(String),
     SendTitle(bool),
     NewApp(String),
     AddApp,
@@ -122,6 +125,9 @@ pub struct App {
     tts: WorkerInfo,
     status: Result<Box<State>, String>,
     memory: Option<Result<MemoryView, String>>,
+    /// Pando's chat models (`pando_models` over IPC); `None` while loading.
+    pando_models: Option<Result<Vec<ModelChoice>, String>>,
+    model_search: String,
     new_app: String,
     export_path: String,
     /// Result of the last action (save, forget, export, copy).
@@ -186,6 +192,10 @@ impl App {
                 }))
             },
         )
+    }
+
+    fn refresh_models() -> Task<Message> {
+        blocking(pando_models, Message::PandoModels)
     }
 
     fn refresh_memory() -> Task<Message> {
@@ -338,27 +348,68 @@ impl App {
                     .width(Length::Fixed(320.0)),
             ))
             .add(settings::item(
-                "Model",
+                "Model id",
                 widget::text_input("Pando decides", &self.form.model)
                     .on_input(Message::Model)
                     .width(Length::Fixed(320.0)),
-            ))
-            .add(settings::item(
-                "Suggested for voice",
-                widget::button::standard(pal_config::SUGGESTED_VOICE_MODEL)
-                    .on_press(Message::UseSuggestedModel),
             ));
         widget::column::with_children(vec![
             conn.into(),
             widget::text::caption(
                 "Leave the endpoint empty to find Pando automatically. Leave the model empty to \
-                 let Pando pick (its automatic routing adds seconds before the first answer).",
+                 let Pando pick (its automatic routing can add seconds before the first answer). A new \
+                 model is used from the next question on.",
             )
             .into(),
-            restart_hint("Pando changes apply after restarting the daemon (`pal daemon`)."),
+            self.model_picker(),
+            restart_hint("Endpoint changes apply after restarting the daemon (`pal daemon`)."),
         ])
         .spacing(12)
         .into()
+    }
+
+    /// Radio list of the fast voice models, or of any Pando model matching the search.
+    fn model_picker(&self) -> Element<'_, Message> {
+        let mut section = settings::section()
+            .title("Fast model for voice")
+            .add(settings::item(
+                "Search all Pando models",
+                widget::text_input("name, id or provider", &self.model_search)
+                    .on_input(Message::ModelSearch)
+                    .width(Length::Fixed(320.0)),
+            ))
+            .add(settings::item(
+                "Pando's model list",
+                widget::button::standard("Refresh").on_press(Message::RefreshModels),
+            ));
+        match &self.pando_models {
+            None => {
+                section = section.add(widget::text::caption("Asking Pando for its models…"));
+            }
+            Some(Err(e)) => {
+                section = section.add(widget::text::caption(format!(
+                    "Models unavailable ({e}). Start `pal daemon` with Pando running, or type an \
+                     id above."
+                )));
+            }
+            Some(Ok(list)) => {
+                let visible = model::visible_models(list, &self.model_search, &self.form.model);
+                if visible.is_empty() {
+                    section = section.add(widget::text::caption("No matching models."));
+                }
+                let current = self.form.model.trim();
+                let selected = visible.iter().position(|m| m.id == current);
+                for (i, m) in visible.into_iter().enumerate() {
+                    let id = m.id.clone();
+                    section = section.add(
+                        settings::item::builder(model::model_label(m))
+                            .description(m.provider.clone())
+                            .radio(i, selected, move |_| Message::PickModel(id.clone())),
+                    );
+                }
+            }
+        }
+        section.into()
     }
 
     fn page_context(&self) -> Element<'_, Message> {
@@ -539,6 +590,12 @@ fn fact_section<'a>(title: &'a str, rows: &'a [model::FactRow]) -> Element<'a, M
     sec.into()
 }
 
+/// Pando's chat models over IPC.
+fn pando_models() -> Result<Vec<ModelChoice>, String> {
+    let r = ipc(Command::PandoModels)?;
+    pal_ipc::parse_models(r.text.as_deref().unwrap_or("[]")).map_err(|e| e.to_string())
+}
+
 /// `memory <op>` over IPC, returning the text output.
 fn memory_op(op: &str, key: Option<String>) -> Result<String, String> {
     ipc(Command::Memory {
@@ -586,6 +643,8 @@ impl cosmic::Application for App {
             tts: WorkerInfo::Missing(String::new()),
             status: Err("checking the daemon…".to_owned()),
             memory: None,
+            pando_models: None,
+            model_search: String::new(),
             new_app: String::new(),
             export_path: DEFAULT_EXPORT.to_owned(),
             notice: flags
@@ -600,7 +659,12 @@ impl cosmic::Application for App {
         };
         (
             app,
-            Task::batch([title, Self::refresh_status(), Self::refresh_memory()]),
+            Task::batch([
+                title,
+                Self::refresh_status(),
+                Self::refresh_memory(),
+                Self::refresh_models(),
+            ]),
         )
     }
 
@@ -610,8 +674,12 @@ impl cosmic::Application for App {
 
     fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
         self.nav.activate(id);
-        if self.nav.active_data::<Page>() == Some(&Page::Memory) {
-            return Self::refresh_memory();
+        match self.nav.active_data::<Page>() {
+            Some(Page::Memory) => return Self::refresh_memory(),
+            Some(Page::Pando) if !matches!(self.pando_models, Some(Ok(_))) => {
+                return Self::refresh_models();
+            }
+            _ => {}
         }
         Task::none()
     }
@@ -639,9 +707,19 @@ impl cosmic::Application for App {
             Message::EndOfSpeech(ms) => self.form.set_end_of_speech(ms),
             Message::Endpoint(s) => self.form.endpoint = s,
             Message::Model(s) => self.form.model = s,
-            Message::UseSuggestedModel => {
-                self.form.model = pal_config::SUGGESTED_VOICE_MODEL.to_owned();
+            Message::RefreshModels => {
+                self.pando_models = None;
+                return Self::refresh_models();
             }
+            Message::PandoModels(r) => {
+                match &r {
+                    Ok(m) => tracing::info!(models = m.len(), "pando models loaded"),
+                    Err(e) => tracing::info!("pando models unavailable: {e}"),
+                }
+                self.pando_models = Some(r);
+            }
+            Message::PickModel(id) => self.form.model = id,
+            Message::ModelSearch(s) => self.model_search = s,
             Message::SendTitle(b) => self.form.send_title = b,
             Message::NewApp(s) => self.new_app = s,
             Message::AddApp => {

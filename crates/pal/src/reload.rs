@@ -2,7 +2,8 @@
 //! of those changes the daemon can apply live.
 //!
 //! Live: colour, `[context]` (read at every Pando request), `memory.log_utterances` (pause
-//! learning) and `hotkey_help`. Everything else (voice, Pando endpoint/model, memory on/off, `[decision]`,
+//! learning), the Pando `model` (from the next turn on) and `hotkey_help`. Everything else
+//! (voice, Pando endpoint/profile, memory on/off, `[decision]`,
 //! any section added later) is reported as "restart needed" and only takes effect after
 //! `pal daemon` restarts.
 
@@ -17,6 +18,8 @@ pub struct ReloadPlan {
     pub logging: Option<bool>,
     /// `[context]` changed (live: read at every request).
     pub context: bool,
+    /// `model` changed (live: sent with every Pando request).
+    pub model: bool,
     /// Changed fields that only apply after a daemon restart.
     pub restart: Vec<&'static str>,
 }
@@ -29,6 +32,7 @@ impl ReloadPlan {
             logging: (old.memory.log_utterances != new.memory.log_utterances)
                 .then_some(new.memory.log_utterances),
             context: old.context != new.context,
+            model: old.model != new.model,
             restart: Vec::new(),
         };
         if old.voice != new.voice {
@@ -36,9 +40,6 @@ impl ReloadPlan {
         }
         if old.pando_endpoint != new.pando_endpoint {
             plan.restart.push("pando endpoint");
-        }
-        if old.model != new.model {
-            plan.restart.push("model");
         }
         if old.pando_profile != new.pando_profile {
             plan.restart.push("pando profile");
@@ -74,6 +75,9 @@ impl ReloadPlan {
         }
         if self.context {
             applied.push("context");
+        }
+        if self.model {
+            applied.push("model");
         }
         if let Some(on) = self.logging {
             applied.push(if on {
@@ -120,13 +124,18 @@ mod tests {
         new.context.send_title = false;
         new.context.exclude_apps = vec!["org.keepassxc.KeePassXC".to_owned()];
         new.memory.log_utterances = false;
+        new.model = Some("copilot.gpt-6-luna".to_owned());
         new.hotkey_help = "x".to_owned();
         let p = ReloadPlan::new(&old, &new);
         assert_eq!(p.colour, Some(Colour::Lila));
         assert_eq!(p.logging, Some(false));
         assert!(p.context);
+        assert!(p.model);
         assert!(p.restart.is_empty());
-        assert_eq!(p.summary(), "applied: colour, context, learning paused");
+        assert_eq!(
+            p.summary(),
+            "applied: colour, context, model, learning paused"
+        );
     }
 
     #[test]
@@ -135,20 +144,13 @@ mod tests {
         let mut new = old.clone();
         new.voice.end_of_speech_ms = 900;
         new.pando_endpoint = Some("http://127.0.0.1:9".to_owned());
-        new.model = Some("m".to_owned());
         new.memory.enabled = false;
         new.decision.enabled = !old.decision.enabled;
         let p = ReloadPlan::new(&old, &new);
         assert_eq!(p.colour, None);
         assert_eq!(
             p.restart,
-            vec![
-                "voice",
-                "pando endpoint",
-                "model",
-                "memory on/off",
-                "decision"
-            ]
+            vec!["voice", "pando endpoint", "memory on/off", "decision"]
         );
         assert!(
             p.summary()

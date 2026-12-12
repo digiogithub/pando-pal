@@ -389,6 +389,29 @@ async fn profile_is_sent_with_model_as_fallback() {
 }
 
 #[tokio::test]
+async fn set_model_applies_to_the_next_turn() {
+    let server = serve(Some(deltas(&["Vale."]))).await;
+    let dir = tmp();
+    let mut cfg = config(&server, &dir);
+    cfg.model = Some("copilot.claude-haiku-5.5".to_owned());
+    let conv = Conversation::connect(cfg)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    for model in [Some("copilot.gpt-6-luna".to_owned()), None] {
+        conv.set_model(model);
+        collect(
+            conv.ask(Ask::new("x"))
+                .await
+                .unwrap_or_else(|e| panic!("{e}")),
+        )
+        .await;
+    }
+    let m = lock(&server.state);
+    assert_eq!(m.chat_bodies[0]["model"], json!("copilot.gpt-6-luna"));
+    assert!(m.chat_bodies[1].get("model").is_none());
+}
+
+#[tokio::test]
 async fn permission_question_and_tool_flush() {
     let script = vec![
         ("content_delta".into(), json!({"text": "Voy a mirarlo"})),

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use pando_client::api::ModelList;
 use pando_client::chat::{PermissionRequest, QuestionRequest};
 use pando_client::connection::Snapshot;
 use pando_client::events::DecisionModelConfig;
@@ -195,7 +196,7 @@ struct Run {
 struct Inner {
     service: ConnectionService,
     store: SessionStore,
-    model: Option<String>,
+    model: Mutex<Option<String>>,
     profile: Option<String>,
     title: Option<String>,
     connect_wait: Duration,
@@ -205,6 +206,13 @@ struct Inner {
 impl Inner {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn model(&self) -> Option<String> {
+        self.model
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Records the session id announced by Pando; returns true when it is a new session.
@@ -278,7 +286,7 @@ impl Conversation {
             inner: Arc::new(Inner {
                 service,
                 store,
-                model: cfg.model.filter(|m| !m.is_empty()),
+                model: Mutex::new(cfg.model.filter(|m| !m.is_empty())),
                 profile: cfg.profile.filter(|p| !p.is_empty()),
                 title: cfg.session_title,
                 connect_wait: cfg.connect_wait,
@@ -305,6 +313,15 @@ impl Conversation {
     /// The current session id (`None` until the first reply of a new session).
     pub fn session_id(&self) -> Option<String> {
         self.inner.state().session_id.clone()
+    }
+
+    /// Changes the model sent from the next turn on (`None` or empty = Pando decides).
+    pub fn set_model(&self, model: Option<String>) {
+        *self
+            .inner
+            .model
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = model.filter(|m| !m.is_empty());
     }
 
     /// A run is in flight.
@@ -334,7 +351,7 @@ impl Conversation {
         let body = chat_body(
             session_id.as_deref(),
             prompt,
-            self.inner.model.as_deref(),
+            self.inner.model().as_deref(),
             self.inner.profile.as_deref(),
         );
         let stream = client
@@ -409,6 +426,13 @@ impl Conversation {
             .decision_model_config()
             .await
             .map_err(|e| self.map_error(e))
+    }
+
+    /// Pando's chat models (`GET /api/v1/models`). Waits for a connection like
+    /// [`Conversation::ask`].
+    pub async fn list_models(&self) -> Result<ModelList> {
+        let client = self.client().await?;
+        client.list_models().await.map_err(|e| self.map_error(e))
     }
 
     fn connected_client(&self) -> Option<PandoClient> {

@@ -119,6 +119,10 @@ again. The tray icon (COSMIC status area applet) has Show/Hide, Talk, Colour and
 tooltip says when Pando waits for your approval. Window tracking needs COSMIC; elsewhere
 Pal stays on the screen edge.
 
+To change the model that answers, open `pal settings` > Pando and pick a fast model or search
+any other model of your Pando (`pal llm-models [words]` lists them too). It applies from the
+next question.
+
 Configuration lives in `~/.config/pando-pal/config.toml` (created with defaults on first
 run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), Pando endpoint
 override (`pando_endpoint`), `model` and `pando_profile` (`voice` by default: Pando skips its

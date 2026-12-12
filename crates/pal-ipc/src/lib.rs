@@ -66,6 +66,9 @@ pub enum Command {
     /// learning). Answered with the state and, in `text`, what was applied and what needs a
     /// daemon restart (voice, Pando, memory on/off).
     ReloadConfig,
+    /// Pando's chat models (`GET /api/v1/models`), answered in `text` as a JSON array of
+    /// [`ModelChoice`] (see [`parse_models`]).
+    PandoModels,
 }
 
 impl Command {
@@ -83,6 +86,7 @@ impl Command {
             Command::Ask { .. } => "ask",
             Command::Memory { .. } => "memory",
             Command::ReloadConfig => "reload_config",
+            Command::PandoModels => "pando_models",
         }
     }
 }
@@ -169,6 +173,35 @@ impl Latency {
             parts.join(", ")
         }
     }
+}
+
+/// One of Pando's chat models, as `pando_models` reports it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelChoice {
+    /// Id to put in `config.toml` `model` (e.g. `copilot.gpt-6-luna`).
+    pub id: String,
+    /// Display name.
+    #[serde(default)]
+    pub name: String,
+    /// Provider (`copilot`, `openrouter`, `ollama`, ...).
+    #[serde(default)]
+    pub provider: String,
+}
+
+impl ModelChoice {
+    /// Every word of `query` appears in the id, name or provider (case-insensitive).
+    pub fn matches(&self, query: &str) -> bool {
+        let hay = format!("{} {} {}", self.id, self.name, self.provider).to_lowercase();
+        query
+            .to_lowercase()
+            .split_whitespace()
+            .all(|w| hay.contains(w))
+    }
+}
+
+/// Decodes the `text` of a `pando_models` answer.
+pub fn parse_models(text: &str) -> Result<Vec<ModelChoice>, ProtoError> {
+    Ok(serde_json::from_str(text)?)
 }
 
 /// How a turn went (answer of `pal ask` / `pal say`).
@@ -513,6 +546,7 @@ mod tests {
                 key: Some("proyecto".to_owned()),
             },
             Command::ReloadConfig,
+            Command::PandoModels,
         ] {
             let line = encode(&Request::new(cmd.clone()))?;
             assert!(line.ends_with('\n'));
@@ -544,6 +578,20 @@ mod tests {
         assert_eq!(line, "{\"v\":1,\"cmd\":\"memory\",\"op\":\"export\"}\n");
         // Missing argument is a malformed request.
         assert!(decode_request("{\"v\":1,\"cmd\":\"colour\"}").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pando_models_wire_format() -> Result<(), ProtoError> {
+        let line = encode(&Request::new(Command::PandoModels))?;
+        assert_eq!(line, "{\"v\":1,\"cmd\":\"pando_models\"}\n");
+        let models = parse_models(
+            "[{\"id\":\"copilot.gpt-6-luna\",\"name\":\"GPT-6 Luna\",\"provider\":\"copilot\"},\
+             {\"id\":\"x\"}]",
+        )?;
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].name, "GPT-6 Luna");
+        assert_eq!(models[1].name, "");
         Ok(())
     }
 

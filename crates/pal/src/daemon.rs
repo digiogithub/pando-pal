@@ -98,6 +98,12 @@ enum PandoCmd {
     },
     Cancel,
     Reset,
+    /// Model for the next turns (`reload_config`).
+    SetModel(Option<String>),
+    /// Pando's chat models for `pando_models` (answered from its own task).
+    Models {
+        reply: oneshot::Sender<std::result::Result<Vec<ipc::ModelChoice>, String>>,
+    },
 }
 
 /// The overlay, when it started.
@@ -373,6 +379,24 @@ impl Core {
                 };
                 let _ = reply.send(resp);
             }
+            Command::PandoModels => {
+                let (tx, rx) = oneshot::channel();
+                if !self.pando(PandoCmd::Models { reply: tx }) {
+                    let _ = reply.send(Response::err("Pando is not running in this daemon"));
+                    return;
+                }
+                tokio::spawn(async move {
+                    let resp = match rx.await {
+                        Ok(Ok(models)) => match serde_json::to_string(&models) {
+                            Ok(text) => Response::text(text),
+                            Err(e) => Response::err(e.to_string()),
+                        },
+                        Ok(Err(e)) => Response::err(e),
+                        Err(_) => Response::err("Pando task stopped"),
+                    };
+                    let _ = reply.send(resp);
+                });
+            }
             Command::Memory { op, key } => {
                 let resp = match self.conv.memory_command(&op, key.as_deref()) {
                     Ok(text) => Response::text(text),
@@ -435,6 +459,7 @@ impl Core {
             Command::Say { .. }
             | Command::Ask { .. }
             | Command::Memory { .. }
+            | Command::PandoModels
             | Command::ReloadConfig => {
                 return Err(format!("{} is answered asynchronously", cmd.name()));
             }
@@ -454,6 +479,10 @@ impl Core {
             self.conv.set_memory_logging(on);
         }
         // Live fields take the new values; restart-only fields keep describing what runs.
+        if plan.model {
+            self.config.model.clone_from(&new.model);
+            self.pando(PandoCmd::SetModel(new.model.clone()));
+        }
         self.config.context = new.context.clone();
         self.config.memory.log_utterances = new.memory.log_utterances;
         self.config.hotkey_help.clone_from(&new.hotkey_help);
@@ -885,7 +914,10 @@ async fn pando_loop(
                         let r = reason.clone();
                         spawn_decision(&decider, &tx, turn, req, move || async move { Err(r) });
                     }
-                    PandoCmd::Cancel | PandoCmd::Reset => {}
+                    PandoCmd::Models { reply } => {
+                        let _ = reply.send(Err(reason.clone()));
+                    }
+                    PandoCmd::Cancel | PandoCmd::Reset | PandoCmd::SetModel(_) => {}
                 }
             }
             return;
@@ -947,6 +979,21 @@ async fn pando_loop(
                 let c = conv.clone();
                 spawn_decision(&decider, &tx, turn, req, move || fetch_decision_config(c));
             }
+            PandoCmd::Models { reply } => {
+                let c = conv.clone();
+                tokio::spawn(async move {
+                    let r = c
+                        .list_models()
+                        .await
+                        .map(|l| model_choices(&l))
+                        .map_err(|e| e.to_string());
+                    let _ = reply.send(r);
+                });
+            }
+            PandoCmd::SetModel(model) => {
+                info!(?model, "pando model changed");
+                conv.set_model(model);
+            }
             PandoCmd::Cancel => conv.cancel().await,
             PandoCmd::Reset => {
                 if let Err(e) = conv.reset().await {
@@ -957,6 +1004,24 @@ async fn pando_loop(
     }
     conv.cancel().await;
     watcher.abort();
+}
+
+/// Most models `pando_models` reports (keeps the IPC answer well under its line limit).
+const MAX_MODEL_CHOICES: usize = 300;
+
+/// Pando's model list as Pal offers it: concrete models only (no `auto` routers), in
+/// Pando's order. Pando's `fast` badge is not used: nearly every model carries it.
+fn model_choices(list: &pal_pando::ModelList) -> Vec<ipc::ModelChoice> {
+    list.models
+        .iter()
+        .filter(|m| !m.id.is_empty() && m.provider != "auto" && !m.id.ends_with(".auto"))
+        .take(MAX_MODEL_CHOICES)
+        .map(|m| ipc::ModelChoice {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            provider: m.provider.clone(),
+        })
+        .collect()
 }
 
 /// Pando's decision-model config, for [`Decider`].
@@ -1152,6 +1217,30 @@ mod tests {
         fn local_time(&self) -> (u32, u32) {
             (9, 30)
         }
+    }
+
+    #[test]
+    fn model_choices_drop_routers() {
+        let m = |id: &str, provider: &str, badges: &[&str]| pal_pando::ModelInfo {
+            id: id.to_owned(),
+            name: id.to_uppercase(),
+            provider: provider.to_owned(),
+            badges: badges.iter().map(|b| (*b).to_owned()).collect(),
+            ..pal_pando::ModelInfo::default()
+        };
+        let list = pal_pando::ModelList {
+            models: vec![
+                m("auto", "auto", &["auto"]),
+                m("copilot.gpt-6-luna", "copilot", &["fast", "cost"]),
+                m("copilot.auto", "copilot", &["fast"]),
+                m("copilot.big", "copilot", &["reasoning"]),
+            ],
+            ..pal_pando::ModelList::default()
+        };
+        let got = model_choices(&list);
+        let ids: Vec<_> = got.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, vec!["copilot.gpt-6-luna", "copilot.big"]);
+        assert_eq!(got[0].name, "COPILOT.GPT-6-LUNA");
     }
 
     fn controller() -> Controller {

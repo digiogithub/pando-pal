@@ -28,6 +28,9 @@ First version: an animated companion on the COSMIC desktop that talks with you.
 - **Voice profile.** Pal's turns ask Pando for its `voice` profile (`pando_profile` in
   `config.toml`) together with the suggested fast model: the first answer starts in about
   0.8 s instead of 2.6–2.9 s on Pando v1.11.0 or newer; older Pando ignores the field.
+- **Model picker.** The Pando settings page lists fast voice models (Claude Haiku 5.5, GPT-6
+  Luna, MAI Code 2) and searches every model Pando has; `pal llm-models [words]` prints them.
+  A new model applies from the next question, without restarting the daemon.
 - **M4 — packaging.** `.deb` and AppImage built by `scripts/package.sh` (cargo-packager,
   ADR 0002) with menu entries, icons generated from the character, a per-user autostart
   (`pal autostart enable|disable|status`), an optional systemd user unit, MIT licence and

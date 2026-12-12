@@ -55,6 +55,14 @@ enum Cmd {
     ReloadConfig,
     /// Manage voice models.
     Models,
+    /// List Pando's chat models (ids for `model` in config.toml; `*` = the current one).
+    LlmModels {
+        /// Only models whose id, name or provider contain these words.
+        filter: Vec<String>,
+        /// Print the raw JSON list.
+        #[arg(long)]
+        json: bool,
+    },
     /// Print the daemon state (exit code 3 when it is not running).
     Status {
         /// Print the raw JSON state.
@@ -190,6 +198,52 @@ fn client(cmd: Command, json: bool) -> ExitCode {
 }
 
 /// `ask` / `say` / `memory`: print what the daemon answered.
+/// `pal llm-models`: Pando's chat models through the daemon, current `model` marked.
+fn llm_models(filter: &str, json: bool) -> ExitCode {
+    let text = match client::send(Command::PandoModels) {
+        Ok(Response {
+            text: Some(text), ..
+        }) => text,
+        Ok(_) => String::from("[]"),
+        Err(e) => {
+            eprintln!("pal: {e}");
+            return ExitCode::from(e.exit_code());
+        }
+    };
+    let models = match pal_ipc::parse_models(&text) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("pal: {e}");
+            return ExitCode::from(4);
+        }
+    };
+    let shown: Vec<_> = models.into_iter().filter(|m| m.matches(filter)).collect();
+    if json {
+        match serde_json::to_string_pretty(&shown) {
+            Ok(s) => println!("{s}"),
+            Err(e) => eprintln!("pal: {e}"),
+        }
+        return ExitCode::SUCCESS;
+    }
+    // Read only: never create config.toml from a listing.
+    let current = pal_config::default_path().ok().and_then(|p| {
+        let text = std::fs::read_to_string(&p).ok()?;
+        pal_config::Config::parse(&text, &p).ok()?.model
+    });
+    for m in &shown {
+        let mark = if current.as_deref() == Some(m.id.as_str()) {
+            "*"
+        } else {
+            " "
+        };
+        println!("{mark} {:<52} {}", m.id, m.name);
+    }
+    if shown.is_empty() {
+        println!("(no matching models)");
+    }
+    ExitCode::SUCCESS
+}
+
 fn client_output(cmd: Command, json: bool) -> ExitCode {
     match client::send(cmd) {
         Ok(Response { turn: Some(t), .. }) => {
@@ -336,6 +390,7 @@ fn main() -> ExitCode {
             }
         }
         Cmd::Models => not_implemented("models"),
+        Cmd::LlmModels { filter, json } => llm_models(&filter.join(" "), json),
     }
 }
 

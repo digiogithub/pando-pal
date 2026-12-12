@@ -80,8 +80,8 @@ Rules for AI agents working in this repository.
 - `crates/pal/src/settings.rs` — `pal settings` / tray "Settings…": spawns `pal-settings`
   (next to `pal`, else `PATH`) detached (own process group, reaped by a thread), no shell.
 - `crates/pal/src/reload.rs` — `ReloadPlan`: IPC `reload_config` re-reads `config.toml`;
-  colour, `[context]`, `memory.log_utterances` and `hotkey_help` apply live; voice, Pando
-  endpoint/model, memory on/off, `[decision]` and unknown sections are reported as
+  colour, `[context]`, `model`, `memory.log_utterances` and `hotkey_help` apply live; voice,
+  Pando endpoint/profile, memory on/off, `[decision]` and unknown sections are reported as
   "restart needed". `pal colour` / tray colour now persist only the colour (re-read the file)
   so they never overwrite restart-only edits made by settings.
 - `crates/pal-voice/` — voice supervisor: `pando-stt`/`pando-tts` worker processes over
@@ -120,7 +120,7 @@ Rules for AI agents working in this repository.
   character state), `pal colour <name>` (live + saved to config.toml), `pal doctor`,
   `pal ask [--silent] [--json] "<text>"` (full turn from text, prints answer + timings),
   `pal say "<text>"` (TTS only), `pal memory list|forget <words|#id>|export`,
-  `pal settings` (window), `pal reload-config` (daemon re-reads config.toml).
+  `pal settings` (window), `pal llm-models [words]` (Pando chat models), `pal reload-config` (daemon re-reads config.toml).
 - Voice workers: config `[voice]` → `PANDO_PAL_STT_WORKER`/`PANDO_PAL_TTS_WORKER` → next to
   `pal` → `PATH`. Models: config → `$XDG_DATA_HOME/pando-pal/models` → pando-assistant's
   models dir (read-only fallback). `pal ask` / `pal say` play audio on the real speakers:

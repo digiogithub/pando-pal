@@ -194,9 +194,16 @@ local intents still work.
   the body itself and opens the SSE with `PandoClient::open_sse`. Measured 2026-12-12
   (first `content_delta`, medians, new session / same session): voice-profile build —
   auto 2.88 / 1.51 s, model only 2.58 / 0.94 s, profile 0.79 / 0.80 s, profile + model
-  0.84 / 0.89 s; installed Pando v1.7.0 (profile ignored) — auto 4.32 / 1.33 s, model 3.19 /
+  0.84 / 0.89 s; running Pando v1.6.0 (profile ignored) — auto 4.32 / 1.33 s, model 3.19 /
   1.20 s, profile + model 2.63 / 1.06 s. `pal ask --silent` against the voice build: first
   sentence 1.07–1.32 s (was 6.3 s). Pando v1.11.0 is the first release with the profile.
   Decision: keep sending the explicit model too. It fixes the model of Pal's own session
   (Pando's `voice.model` is then unused), which is harmless because that session is Pal's
   alone, and it keeps older Pando fast; to let Pando pick `voice.model`, remove `model`.
+- Model picker (2026-12-12, José's request): IPC `pando_models` (`pal llm-models [words]`)
+  returns Pando's `GET /api/v1/models`; the settings Pando page offers
+  `pal_config::FAST_VOICE_MODELS` first and searches the rest. Pando's `fast` badge is ignored
+  (nearly every model has it). `model` now applies live on `reload_config`. Measured with the
+  voice profile, n = 3 + 3, medians new / same session: claude-haiku-5.5 1.13 / 1.01 s,
+  gpt-6-luna 1.29 / 1.30 s, mai-code-2 2.37 / 2.02 s, deepseek-v4-flash-0731 2.11 / 2.11 s,
+  gemini-4-hydrogen 2.40 / 2.67 s, qwen3.8-flash 3.72 / 2.86 s, gemini-4-neon 4.50 / 5.50 s.

@@ -135,13 +135,13 @@ fn normalise_apps(apps: &[String]) -> Vec<String> {
 }
 
 /// Sections of `new` that the daemon only picks up after a restart (mirrors `pal`'s
-/// `reload_config`: colour, context and pause learning are live).
+/// `reload_config`: colour, context, model and pause learning are live).
 pub fn restart_needed(saved: &Config, new: &Config) -> Vec<&'static str> {
     let mut out = Vec::new();
     if saved.voice != new.voice {
         out.push("voice");
     }
-    if saved.pando_endpoint != new.pando_endpoint || saved.model != new.model {
+    if saved.pando_endpoint != new.pando_endpoint {
         out.push("Pando");
     }
     if saved.memory.enabled != new.memory.enabled {
@@ -391,6 +391,41 @@ fn action_label(v: &Value) -> String {
 }
 
 /// `forget` key for one fact (`#<id>`).
+/// Most search results shown at once.
+pub const MAX_MODEL_RESULTS: usize = 40;
+
+/// Pando models offered on the Pando page. Without a search: the fast voice models Pando has,
+/// plus `current`. With one: every match, up to [`MAX_MODEL_RESULTS`].
+pub fn visible_models<'a>(
+    models: &'a [pal_ipc::ModelChoice],
+    query: &str,
+    current: &str,
+) -> Vec<&'a pal_ipc::ModelChoice> {
+    if !query.trim().is_empty() {
+        return models
+            .iter()
+            .filter(|m| m.matches(query))
+            .take(MAX_MODEL_RESULTS)
+            .collect();
+    }
+    let current = current.trim();
+    let fast = pal_config::FAST_VOICE_MODELS;
+    fast.iter()
+        .copied()
+        .chain((!fast.contains(&current)).then_some(current))
+        .filter_map(|id| models.iter().find(|m| m.id == id))
+        .collect()
+}
+
+/// Radio label of a Pando model: name, then the id when it adds something.
+pub fn model_label(m: &pal_ipc::ModelChoice) -> String {
+    if m.name.is_empty() || m.name == m.id {
+        m.id.clone()
+    } else {
+        format!("{} — {}", m.name, m.id)
+    }
+}
+
 pub fn forget_key(id: i64) -> String {
     format!("#{id}")
 }
@@ -398,6 +433,39 @@ pub fn forget_key(id: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn choice(id: &str, name: &str) -> pal_ipc::ModelChoice {
+        pal_ipc::ModelChoice {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            provider: "copilot".to_owned(),
+        }
+    }
+
+    #[test]
+    fn visible_models_suggest_fast_then_search() {
+        let list = [
+            choice("copilot.mai-code-2", "MAI Code 2"),
+            choice("copilot.big", "Big"),
+            choice("copilot.gpt-6-luna", "GPT-6 Luna"),
+        ];
+        let ids = |query: &str, current: &str| -> Vec<String> {
+            visible_models(&list, query, current)
+                .iter()
+                .map(|m| m.id.clone())
+                .collect()
+        };
+        let fast = ["copilot.gpt-6-luna", "copilot.mai-code-2"];
+        assert_eq!(ids("", ""), fast);
+        assert_eq!(ids("", "copilot.gpt-6-luna"), fast);
+        assert_eq!(
+            ids(" ", "copilot.big").last().map(String::as_str),
+            Some("copilot.big")
+        );
+        assert_eq!(ids("LUNA gpt", "copilot.big"), ["copilot.gpt-6-luna"]);
+        assert!(ids("nope", "").is_empty());
+        assert_eq!(model_label(&list[2]), "GPT-6 Luna — copilot.gpt-6-luna");
+    }
 
     #[test]
     fn form_roundtrip_keeps_config() -> Result<(), FormError> {
@@ -479,9 +547,10 @@ mod tests {
         b.colour = Colour::Coral;
         b.context.send_title = false;
         b.memory.log_utterances = false;
+        b.model = Some("m".to_owned());
         assert!(restart_needed(&a, &b).is_empty());
         b.voice.language = "en".to_owned();
-        b.model = Some("m".to_owned());
+        b.pando_endpoint = Some("http://127.0.0.1:9".to_owned());
         assert_eq!(restart_needed(&a, &b), vec!["voice", "Pando"]);
     }
 

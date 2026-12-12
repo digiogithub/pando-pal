@@ -115,6 +115,14 @@ impl Default for ContextConfig {
 /// 3.2–6.2 s with Pando's automatic routing). Written into new config files only.
 pub const SUGGESTED_VOICE_MODEL: &str = "copilot.claude-haiku-5.5";
 
+/// Models offered first in the settings window, fastest first. Median time to first text with
+/// the `voice` profile, measured 2026-12-12: 1.1 s, 1.3 s and 2.2 s.
+pub const FAST_VOICE_MODELS: [&str; 3] = [
+    SUGGESTED_VOICE_MODEL,
+    "copilot.gpt-6-luna",
+    "copilot.mai-code-2",
+];
+
 /// Pando chat profile sent with every turn (`"profile"` in `POST /api/v1/chat/stream`).
 /// `voice` skips Pando's context enricher, persona auto-select, auto-router and memory search;
 /// Pando v1.10.0 and older ignore the field.
