@@ -3,7 +3,7 @@
 # Keep `version` equal to `[workspace.package] version` (the script checks it).
 name = "pando-pal"
 product-name = "Pando Pal"
-version = "0.1.0"
+version = "0.2.0"
 identifier = "dev.pando.pal"
 description = "Animated desktop companion for Pando that talks with you"
 long-description = """

@@ -3,7 +3,7 @@
 All notable changes to Pando Pal. Format: [Keep a Changelog](https://keepachangelog.com/);
 versions follow semantic versioning.
 
-## [Unreleased]
+## [0.2.0] — 2026-12-13
 
 ### Added
 
