@@ -196,4 +196,7 @@ local intents still work.
   auto 2.88 / 1.51 s, model only 2.58 / 0.94 s, profile 0.79 / 0.80 s, profile + model
   0.84 / 0.89 s; installed Pando v1.7.0 (profile ignored) — auto 4.32 / 1.33 s, model 3.19 /
   1.20 s, profile + model 2.63 / 1.06 s. `pal ask --silent` against the voice build: first
-  sentence 1.07–1.32 s (was 6.3 s).
+  sentence 1.07–1.32 s (was 6.3 s). Pando v1.11.0 is the first release with the profile.
+  Decision: keep sending the explicit model too. It fixes the model of Pal's own session
+  (Pando's `voice.model` is then unused), which is harmless because that session is Pal's
+  alone, and it keeps older Pando fast; to let Pando pick `voice.model`, remove `model`.

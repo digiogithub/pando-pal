@@ -27,7 +27,7 @@ First version: an animated companion on the COSMIC desktop that talks with you.
   Appearance, Voice, Pando, Context, Memory, Hotkey and About pages; `pal reload-config`.
 - **Voice profile.** Pal's turns ask Pando for its `voice` profile (`pando_profile` in
   `config.toml`) together with the suggested fast model: the first answer starts in about
-  0.8 s instead of 2.6–2.9 s on a Pando that supports it; older Pando ignores the field.
+  0.8 s instead of 2.6–2.9 s on Pando v1.11.0 or newer; older Pando ignores the field.
 - **M4 — packaging.** `.deb` and AppImage built by `scripts/package.sh` (cargo-packager,
   ADR 0002) with menu entries, icons generated from the character, a per-user autostart
   (`pal autostart enable|disable|status`), an optional systemd user unit, MIT licence and
