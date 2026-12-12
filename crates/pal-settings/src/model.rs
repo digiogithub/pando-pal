@@ -12,6 +12,9 @@ pub const EOS_MIN_MS: u64 = 200;
 pub const EOS_MAX_MS: u64 = 3000;
 pub const EOS_STEP_MS: u64 = 50;
 
+/// Letters a wake phrase needs (shorter ones are ignored by the daemon).
+const MIN_WAKE_LETTERS: usize = 3;
+
 /// Languages offered (STT, TTS normalisation, memory).
 pub const LANGUAGES: [(&str, &str); 2] = [("es", "Español"), ("en", "English")];
 
@@ -38,6 +41,13 @@ pub struct Form {
     pub voice: String,
     pub language: String,
     pub end_of_speech_ms: u64,
+    /// How the assistant calls itself.
+    pub assistant_name: String,
+    pub wake_enabled: bool,
+    /// Wake phrases separated by commas.
+    pub wake_phrases: String,
+    /// 0 = do not wait for a reply.
+    pub follow_up_secs: u64,
     /// Folders Pal can run `pando serve` in.
     pub folders: Vec<PandoFolder>,
     /// Path of the active one; `None` = Pal runs no Pando.
@@ -59,6 +69,8 @@ pub enum FormError {
     Endpoint,
     #[error("voice cannot be empty")]
     Voice,
+    #[error("the wake phrase is on: write at least one phrase, each with 3 letters or more")]
+    WakePhrase,
 }
 
 impl Form {
@@ -68,6 +80,10 @@ impl Form {
             voice: c.voice.voice.clone(),
             language: c.voice.language.clone(),
             end_of_speech_ms: c.voice.end_of_speech_ms,
+            assistant_name: c.assistant_name.clone(),
+            wake_enabled: c.voice.wake_enabled,
+            wake_phrases: c.voice.wake_phrases.join(", "),
+            follow_up_secs: c.voice.follow_up_secs,
             folders: c.pando_serve.folders.clone(),
             folder: c.pando_serve.active.clone(),
             endpoint: c.pando_endpoint.clone().unwrap_or_default(),
@@ -90,7 +106,24 @@ impl Form {
         if voice.is_empty() {
             return Err(FormError::Voice);
         }
+        let phrases: Vec<String> = self
+            .wake_phrases
+            .split(',')
+            .map(|p| p.trim().to_owned())
+            .filter(|p| !p.is_empty())
+            .collect();
+        let letters = |p: &String| p.chars().filter(|c| c.is_alphanumeric()).count();
+        if self.wake_enabled
+            && (phrases.is_empty() || phrases.iter().any(|p| letters(p) < MIN_WAKE_LETTERS))
+        {
+            return Err(FormError::WakePhrase);
+        }
         let mut c = base.clone();
+        c.assistant_name = non_empty(self.assistant_name.trim())
+            .unwrap_or_else(|| pal_config::DEFAULT_ASSISTANT_NAME.to_owned());
+        c.voice.wake_enabled = self.wake_enabled;
+        c.voice.wake_phrases = phrases;
+        c.voice.follow_up_secs = self.follow_up_secs.min(pal_config::MAX_FOLLOW_UP_SECS);
         c.colour = self.colour;
         c.voice.voice = voice.to_owned();
         c.voice.language = self.language.trim().to_owned();
@@ -209,10 +242,10 @@ fn normalise_apps(apps: &[String]) -> Vec<String> {
 }
 
 /// Sections of `new` that the daemon only picks up after a restart (mirrors `pal`'s
-/// `reload_config`: colour, context, pause learning and everything about Pando are live).
+/// `reload_config`: colour, how Pal listens, context, pause learning and everything about Pando are live).
 pub fn restart_needed(saved: &Config, new: &Config) -> Vec<&'static str> {
     let mut out = Vec::new();
-    if saved.voice != new.voice {
+    if saved.voice.needs_restart(&new.voice) {
         out.push("voice");
     }
     if saved.memory.enabled != new.memory.enabled {
@@ -586,6 +619,30 @@ mod tests {
         assert_eq!(c.pando_endpoint, None);
         assert_eq!(c.model, None);
         assert!(c.context.exclude_apps.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn wake_phrase_and_follow_up() -> Result<(), FormError> {
+        let base = Config::default();
+        let mut f = Form::from_config(&base);
+        assert_eq!(f.wake_phrases, "Hola Pando, Hola Pips");
+        f.wake_enabled = true;
+        f.wake_phrases = " Hola Pips ,, Oye Pips".to_owned();
+        f.follow_up_secs = 999;
+        f.assistant_name = "  ".to_owned();
+        let c = f.apply(&base)?;
+        assert_eq!(c.voice.wake_phrases, ["Hola Pips", "Oye Pips"]);
+        assert_eq!(c.voice.follow_up_secs, pal_config::MAX_FOLLOW_UP_SECS);
+        assert_eq!(c.assistant_name, pal_config::DEFAULT_ASSISTANT_NAME);
+        assert!(restart_needed(&base, &c).is_empty(), "applies live");
+        for bad in ["", " , ", "Hola Pips, a"] {
+            f.wake_phrases = bad.to_owned();
+            f.wake_enabled = true;
+            assert_eq!(f.apply(&base), Err(FormError::WakePhrase), "{bad:?}");
+            f.wake_enabled = false;
+            assert!(f.apply(&base).is_ok());
+        }
         Ok(())
     }
 

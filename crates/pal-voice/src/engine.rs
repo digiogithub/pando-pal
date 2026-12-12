@@ -5,6 +5,11 @@
 //!   keywords }` every 750 ms (12 000 samples); `Partial { id }` answers become
 //!   [`VoiceEvent::Partial`]. Stop sends the unsent tail as a last `StreamChunk` and then
 //!   `StreamStop { id }`, answered with `Transcript { id }` = [`VoiceEvent::Final`].
+//! - waiting for a wake phrase (only with `wake_phrases`): the microphone stays open and the
+//!   energy VAD cuts it into utterances. The start of each one goes to STT as a one-shot
+//!   `Transcribe`; when it begins with a phrase ([`crate::wake`]) the audio already captured
+//!   becomes the start of a normal listening stream. Off while Pal speaks (it would hear
+//!   itself).
 //! - speaking: each sentence becomes `Synth { id, text, voice, lang, speed }`, answered with
 //!   `Pcm { id, sample_rate, samples }` chunks and `SynthDone { id }`. Stop sends `Cancel`
 //!   for every outstanding id and silences playback; late PCM of cancelled ids is dropped.
@@ -19,7 +24,7 @@ use voice_proto::{ErrorCode, FromWorker, Role, ToWorker};
 use crate::backend::AudioBackend;
 use crate::vad::Endpointer;
 use crate::worker::{WorkerHandle, WorkerNews, WorkerSpec, spawn_worker};
-use crate::{Cmd, VoiceConfig, VoiceEvent};
+use crate::{Cmd, Tuning, VoiceConfig, VoiceEvent, wake};
 
 /// Samples buffered before a streaming chunk is sent (750 ms at 16 kHz), as pando-assistant.
 const STREAM_CHUNK_SAMPLES: usize = 12_000;
@@ -31,6 +36,19 @@ const SPEECH_TICK: Duration = Duration::from_millis(33);
 /// still reports audio (a stuck backend must not keep the character talking forever).
 const FINISH_SLACK: Duration = Duration::from_secs(2);
 
+/// Samples in 20 ms, the capture frame.
+const FRAME_SAMPLES: usize = 320;
+/// Audio kept from before speech is detected, so its first sound is not cut (500 ms).
+const PREROLL_SAMPLES: usize = 8_000;
+/// Longest start of an utterance checked for a wake phrase (2.5 s).
+const WAKE_SAMPLES: usize = 40_000;
+/// Pause that ends an utterance while waiting for a wake phrase.
+const WAKE_GAP: Duration = Duration::from_millis(300);
+/// How long to wait for the request after a wake phrase said alone.
+const WAKE_PATIENCE: Duration = Duration::from_secs(6);
+/// The microphone is ignored this long after Pal's own voice ends (echo, device latency).
+const ECHO_TAIL: Duration = Duration::from_millis(300);
+
 enum Audio {
     Frame(u64, Vec<f32>),
     MicError(String),
@@ -38,10 +56,49 @@ enum Audio {
 
 struct Listen {
     id: u64,
-    session: u64,
     /// Audio not yet sent to STT.
     buf: Vec<f32>,
     endpointer: Endpointer,
+    /// Give up when nobody speaks within this much audio.
+    patience: Option<Duration>,
+    waited: Duration,
+    /// The audio starts with the wake phrase: remove it from the transcript.
+    strip_wake: bool,
+}
+
+/// Waiting for a wake phrase.
+struct Guard {
+    vad: Endpointer,
+    /// The utterance so far (pre-roll only, while nobody speaks).
+    buf: Vec<f32>,
+    /// Request id and length of the audio being checked.
+    check: Option<(u64, usize)>,
+    /// This utterance does not start with a phrase: skip the rest of it.
+    rejected: bool,
+}
+
+impl Guard {
+    fn new() -> Self {
+        Self {
+            vad: Endpointer::new(WAKE_GAP),
+            buf: Vec::new(),
+            check: None,
+            rejected: false,
+        }
+    }
+
+    /// Waits for the next utterance; the noise floor stays learned.
+    fn reset(&mut self) {
+        self.vad.reset();
+        self.check = None;
+        self.rejected = false;
+        keep_last(&mut self.buf, PREROLL_SAMPLES);
+    }
+}
+
+fn keep_last(buf: &mut Vec<f32>, n: usize) {
+    let extra = buf.len().saturating_sub(n);
+    buf.drain(..extra);
 }
 
 struct Item {
@@ -71,8 +128,15 @@ struct Engine {
     next_id: u64,
     audio_tx: mpsc::UnboundedSender<Audio>,
     listen: Option<Listen>,
+    guard: Guard,
+    mic_open: bool,
+    /// Bumped each time the microphone opens: late frames of an older capture are dropped.
     session: u64,
     pending_final: Option<u64>,
+    /// `pending_final` starts with the wake phrase.
+    strip_final: bool,
+    /// See [`ECHO_TAIL`].
+    deaf_until: Instant,
     mic_meter: LevelMeter,
     mic_last: Option<Instant>,
     utts: VecDeque<Utt>,
@@ -123,8 +187,12 @@ pub(crate) fn start(
         next_id: 1,
         audio_tx,
         listen: None,
+        guard: Guard::new(),
+        mic_open: false,
         session: 0,
         pending_final: None,
+        strip_final: false,
+        deaf_until: Instant::now(),
         mic_meter: LevelMeter::default(),
         mic_last: None,
         utts: VecDeque::new(),
@@ -146,12 +214,14 @@ impl Engine {
         let mut tick = tokio::time::interval(SPEECH_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut ack: Option<oneshot::Sender<()>> = None;
+        self.rest_mic();
         loop {
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     None => break,
                     Some(Cmd::Shutdown(tx)) => { ack = Some(tx); break; }
-                    Some(Cmd::StartListening) => self.start_listening().await,
+                    Some(Cmd::StartListening(wait)) => self.start_listening(wait).await,
+                    Some(Cmd::Tune(t)) => self.tune(t),
                     Some(Cmd::StopListening) => {
                         // Frames captured before the stop belong to the utterance.
                         while let Ok(a) = audio.try_recv() {
@@ -228,6 +298,10 @@ impl Engine {
                     Role::Stt => {
                         self.stt_ready = false;
                         self.stt_fatal |= fatal;
+                        self.guard.reset();
+                        if fatal && self.listen.is_none() {
+                            self.rest_mic();
+                        }
                         if self.pending_final.take().is_some() {
                             self.emit(VoiceEvent::Error(
                                 "speech recognition stopped before the transcript".into(),
@@ -272,7 +346,22 @@ impl Engine {
             }
             FromWorker::Transcript { id, text, .. } if self.pending_final == Some(id) => {
                 self.pending_final = None;
-                self.emit(VoiceEvent::Final(text.trim().to_owned())).await;
+                let mut text = text.trim();
+                if self.strip_final {
+                    text = wake::strip_wake(text, &self.cfg.tuning.wake_phrases);
+                }
+                self.emit(VoiceEvent::Final(text.to_owned())).await;
+            }
+            FromWorker::Transcript { id, text, .. } if self.checking(id) => {
+                self.on_wake_check(&text).await;
+            }
+            FromWorker::Error {
+                id: Some(id),
+                message,
+                ..
+            } if self.checking(id) => {
+                tracing::debug!("wake phrase check: {message}");
+                self.guard.reset();
             }
             FromWorker::Error {
                 id: Some(id),
@@ -293,7 +382,47 @@ impl Engine {
 
     // ---- listening --------------------------------------------------------------------
 
-    async fn start_listening(&mut self) {
+    fn open_mic(&mut self) -> Result<(), String> {
+        if self.mic_open {
+            return Ok(());
+        }
+        self.session += 1;
+        let session = self.session;
+        let tx = self.audio_tx.clone();
+        let etx = self.audio_tx.clone();
+        self.backend.start_capture(
+            Box::new(move |f| {
+                let _ = tx.send(Audio::Frame(session, f.to_vec()));
+            }),
+            Box::new(move |e| {
+                let _ = etx.send(Audio::MicError(e));
+            }),
+        )?;
+        self.mic_open = true;
+        Ok(())
+    }
+
+    /// Nobody is being listened to: wait for a wake phrase, or close the microphone.
+    fn rest_mic(&mut self) {
+        self.guard.reset();
+        if self.cfg.tuning.wake_phrases.is_empty() || self.stt_fatal {
+            if self.mic_open {
+                self.backend.stop_capture();
+                self.mic_open = false;
+            }
+        } else if let Err(e) = self.open_mic() {
+            tracing::warn!("wake phrase: microphone: {e}");
+        }
+    }
+
+    fn tune(&mut self, t: Tuning) {
+        self.cfg.tuning = t;
+        if self.listen.is_none() {
+            self.rest_mic();
+        }
+    }
+
+    async fn start_listening(&mut self, patience: Option<Duration>) {
         if self.listen.is_some() {
             return;
         }
@@ -304,19 +433,7 @@ impl Engine {
             .await;
             return;
         }
-        self.session += 1;
-        let session = self.session;
-        let tx = self.audio_tx.clone();
-        let etx = self.audio_tx.clone();
-        let res = self.backend.start_capture(
-            Box::new(move |f| {
-                let _ = tx.send(Audio::Frame(session, f.to_vec()));
-            }),
-            Box::new(move |e| {
-                let _ = etx.send(Audio::MicError(e));
-            }),
-        );
-        if let Err(e) = res {
+        if let Err(e) = self.open_mic() {
             self.emit(VoiceEvent::Error(format!("microphone: {e}")))
                 .await;
             return;
@@ -325,10 +442,13 @@ impl Engine {
         let id = self.id();
         self.listen = Some(Listen {
             id,
-            session,
             buf: Vec::new(),
-            endpointer: Endpointer::new(self.cfg.end_of_speech),
+            endpointer: self.guard.vad.rearmed(self.cfg.tuning.end_of_speech),
+            patience,
+            waited: Duration::ZERO,
+            strip_wake: false,
         });
+        self.guard.reset();
     }
 
     async fn on_audio(&mut self, a: Audio) {
@@ -340,28 +460,140 @@ impl Engine {
                 }
             }
             Audio::Frame(session, frame) => {
-                let Some(l) = self.listen.as_mut() else {
-                    return;
-                };
-                if l.session != session {
+                if session != self.session || !self.mic_open {
                     return;
                 }
-                let ended = l.endpointer.frame(&frame);
-                l.buf.extend_from_slice(&frame);
-                let level = self.mic_meter.update(audio::rms(&frame));
-                self.flush_listen(false);
-                let now = Instant::now();
-                if self
-                    .mic_last
-                    .is_none_or(|t| now.duration_since(t) >= MIC_LEVEL_EVERY)
-                {
-                    self.mic_last = Some(now);
-                    self.emit_level(VoiceEvent::MicLevel(level));
-                }
-                if ended {
-                    self.emit(VoiceEvent::EndOfSpeech).await;
+                if self.listen.is_some() {
+                    self.on_listen_frame(&frame).await;
+                } else {
+                    self.on_guard_frame(&frame);
                 }
             }
+        }
+    }
+
+    async fn on_listen_frame(&mut self, frame: &[f32]) {
+        let now = Instant::now();
+        let Some(l) = self.listen.as_mut() else {
+            return;
+        };
+        if l.patience.is_some() && now < self.deaf_until {
+            return;
+        }
+        let ended = l.endpointer.frame(frame);
+        l.buf.extend_from_slice(frame);
+        if let Some(patience) = l.patience {
+            if l.endpointer.heard() {
+                l.patience = None;
+            } else {
+                // Silence is not sent: recognisers invent words in it.
+                keep_last(&mut l.buf, PREROLL_SAMPLES);
+                l.waited += Duration::from_secs_f64(frame.len() as f64 / 16_000.0);
+                if l.waited >= patience {
+                    self.listen = None;
+                    self.rest_mic();
+                    self.emit_level(VoiceEvent::MicLevel(0.0));
+                    self.emit(VoiceEvent::NoSpeech).await;
+                    return;
+                }
+            }
+        }
+        let level = self.mic_meter.update(audio::rms(frame));
+        self.flush_listen(false);
+        if self
+            .mic_last
+            .is_none_or(|t| now.duration_since(t) >= MIC_LEVEL_EVERY)
+        {
+            self.mic_last = Some(now);
+            self.emit_level(VoiceEvent::MicLevel(level));
+        }
+        if ended {
+            self.emit(VoiceEvent::EndOfSpeech).await;
+        }
+    }
+
+    // ---- wake phrase ------------------------------------------------------------------
+
+    fn checking(&self, id: u64) -> bool {
+        self.guard.check.is_some_and(|(c, _)| c == id)
+    }
+
+    fn on_guard_frame(&mut self, frame: &[f32]) {
+        let speaking = !self.utts.is_empty() || Instant::now() < self.deaf_until;
+        if speaking || !self.stt_ready || self.pending_final.is_some() {
+            self.guard.buf.clear();
+            self.guard.reset();
+            return;
+        }
+        let g = &mut self.guard;
+        let ended = g.vad.frame(frame);
+        g.buf.extend_from_slice(frame);
+        if g.check.is_some() {
+            return;
+        }
+        if g.rejected || !g.vad.heard() {
+            keep_last(&mut g.buf, PREROLL_SAMPLES);
+            if ended {
+                g.reset();
+            }
+            return;
+        }
+        if ended || g.buf.len() >= WAKE_SAMPLES {
+            let sent = g.buf.len().min(WAKE_SAMPLES);
+            let pcm = g.buf[..sent].to_vec();
+            let id = self.id();
+            self.guard.check = Some((id, sent));
+            if let Some(stt) = self.stt.as_ref() {
+                stt.send(ToWorker::Transcribe {
+                    id,
+                    pcm,
+                    lang: Some(self.cfg.language.clone()),
+                    keywords: wake::keywords(&self.cfg.tuning.wake_phrases),
+                    word_ts: false,
+                });
+            }
+        }
+    }
+
+    async fn on_wake_check(&mut self, text: &str) {
+        let Some((_, sent)) = self.guard.check.take() else {
+            return;
+        };
+        let Some(rest) = wake::match_wake(text, &self.cfg.tuning.wake_phrases) else {
+            if self.guard.vad.ended() {
+                self.guard.reset();
+            } else {
+                self.guard.rejected = true;
+            }
+            return;
+        };
+        tracing::info!("wake phrase heard");
+        // The phrase alone, then a pause: only what comes after it matters. Otherwise the
+        // request is in the same breath: keep all the audio and remove the phrase later.
+        let alone = rest.is_empty() && sent < WAKE_SAMPLES;
+        let mut buf = std::mem::take(&mut self.guard.buf);
+        if alone {
+            buf.drain(..sent);
+        }
+        let mut endpointer = self.guard.vad.rearmed(self.cfg.tuning.end_of_speech);
+        let mut ended = false;
+        for f in buf.chunks(FRAME_SAMPLES) {
+            ended |= endpointer.frame(f);
+        }
+        let id = self.id();
+        self.mic_last = None;
+        self.listen = Some(Listen {
+            id,
+            buf,
+            patience: (!endpointer.heard()).then_some(WAKE_PATIENCE),
+            endpointer,
+            waited: Duration::ZERO,
+            strip_wake: !alone,
+        });
+        self.guard.reset();
+        self.emit(VoiceEvent::Wake).await;
+        if ended {
+            self.emit(VoiceEvent::EndOfSpeech).await;
         }
     }
 
@@ -379,7 +611,7 @@ impl Engine {
                 id: l.id,
                 pcm: std::mem::take(&mut l.buf),
                 lang: Some(self.cfg.language.clone()),
-                keywords: self.cfg.keywords.clone(),
+                keywords: self.cfg.tuning.keywords.clone(),
             });
         }
     }
@@ -388,10 +620,17 @@ impl Engine {
         if self.listen.is_none() {
             return;
         }
-        self.backend.stop_capture();
         self.emit_level(VoiceEvent::MicLevel(0.0));
+        if self.listen.as_ref().is_some_and(|l| l.patience.is_some()) {
+            // Nobody has spoken yet: recognisers invent words in silence.
+            self.listen = None;
+            self.rest_mic();
+            self.emit(VoiceEvent::NoSpeech).await;
+            return;
+        }
         if !self.stt_ready {
             self.listen = None;
+            self.rest_mic();
             self.emit(VoiceEvent::Error(
                 "speech recognition is not available".into(),
             ))
@@ -402,7 +641,9 @@ impl Engine {
         if let (Some(l), Some(stt)) = (self.listen.take(), self.stt.as_ref()) {
             stt.send(ToWorker::StreamStop { id: l.id });
             self.pending_final = Some(l.id);
+            self.strip_final = l.strip_wake;
         }
+        self.rest_mic();
     }
 
     // ---- speaking ---------------------------------------------------------------------
@@ -530,6 +771,9 @@ impl Engine {
         }
         self.backend.stop_playback();
         self.play_end = Instant::now();
+        if !self.utts.is_empty() {
+            self.deaf_until = self.play_end + ECHO_TAIL;
+        }
         self.finish_all().await;
     }
 
@@ -558,6 +802,7 @@ impl Engine {
             }
             let id = u.id;
             self.utts.pop_front();
+            self.deaf_until = now + ECHO_TAIL;
             self.emit(VoiceEvent::SpeakingFinished(id)).await;
         }
         let speaking = self.utts.iter().any(|u| u.started);

@@ -126,6 +126,17 @@ To change the model that answers, open `pal settings` > Pando and pick a fast mo
 any other model of your Pando (`pal llm-models [words]` lists them too). It applies from the
 next question.
 
+### Talking without clicking
+
+Turn on "Start with a phrase" in Settings > Voice and say "Hola Pips" or "Hola Pando". The
+request can follow in the same sentence ("Hola Pips, ¿qué hora es?") or after a pause of up to
+6 s. While this is on the microphone stays open: `pando-stt` checks the start of everything
+it hears on this computer, and nothing is stored or sent unless it starts with a phrase. Pal
+does not hear the phrase while it speaks (click or use the hotkey to interrupt it).
+
+After a spoken answer to a spoken question, Pal listens 5 more seconds for a reply. Silence,
+a click or "gracias" ends the conversation.
+
 ### Pando folders
 
 Pando takes its configuration from the folder it runs in (`.pando.toml` there, on top of your
@@ -148,7 +159,8 @@ override (`pando_endpoint`, not used while a folder is active), `[pando_serve]` 
 path of the folder in use, `command` = `pando` binary when it is not on `PATH`, and one
 `[[pando_serve.folders]]` with `name` and `path` per folder), `model` and `pando_profile` (`voice` by default: Pando skips its
 slow pre-processing for Pal's turns; empty string = off), `[voice]` (`stt_worker`, `tts_worker`,
-`models_dir`, `voice`, `language`, `end_of_speech_ms`), `[memory]` (`enabled`,
+`models_dir`, `voice`, `language`, `end_of_speech_ms`,
+`wake_enabled`, `wake_phrases`, `follow_up_secs`), `assistant_name`, `[memory]` (`enabled`,
 `log_utterances`), `[decision]` (`enabled`, `timeout_ms`, optional `base_url`/`model`: the
 System One fast path that classifies ambiguous commands with Pando's decision model, or a
 local Ollama when Pando's model key is not available to Pal) and `[context]` (`send_title`,
@@ -158,11 +170,11 @@ talk hotkey in COSMIC Settings > Keyboard > Custom shortcuts to `pal talk`.
 Settings window: `pal settings` (or the tray's "Settings…") starts `pal-settings`, a
 libcosmic window in its own process (the `pal-settings` binary must sit next to `pal` or be
 on `PATH`). Pages: Appearance (colour with a live preview), Voice (workers found, voice,
-language, end-of-speech pause), Pando (folder, endpoint, model, connection status), Context (window
+language, assistant name, wake phrase, end-of-speech pause, follow-up), Pando (folder, endpoint, model, connection status), Context (window
 title toggle, excluded apps), Memory (facts, aliases, shortcuts; delete facts; export JSON;
 pause learning), Hotkey (how to bind `pal talk`) and About. Save writes `config.toml` and
-asks the daemon to reload it: colour, context, pause learning and everything about Pando apply at once;
-voice and memory on/off apply after restarting `pal daemon` (the window says so).
+asks the daemon to reload it: colour, how Pal listens, context, pause learning and everything about
+Pando apply at once; voice, language and memory on/off apply after restarting `pal daemon` (the window says so).
 
 ## Building packages
 

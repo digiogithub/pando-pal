@@ -465,7 +465,7 @@ agentd #3608, 2026-12-11):
 | Q4 | Settings window with libcosmic |
 | Q5 | Context = `app_id` + window title, with a settings toggle and an exclusion list |
 | Q6 | Voice persona via prompt prefix in v0.1; Pando-side "voice" profile later |
-| Q7 | No wake word in v0.1 (click + hotkey) |
+| Q7 | No wake word in v0.1 (click + hotkey). Superseded 2026-12-13: optional wake phrase, off by default (`docs/m2-design.md`) |
 | Q8 | Local actions: built-ins, app launch, canned Pando prompts; no shell commands |
 | Q9 | MIT licence |
 | Q10 | The character is called "Pal" |

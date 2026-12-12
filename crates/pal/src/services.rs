@@ -89,8 +89,27 @@ pub fn voice_config(cfg: &Config) -> Result<pal_voice::VoiceConfig, String> {
     let mut vc = pal_voice::VoiceConfig::new(stt, tts, models_dir(v.models_dir.as_deref()));
     vc.voice.clone_from(&v.voice);
     vc.language.clone_from(&v.language);
-    vc.end_of_speech = Duration::from_millis(v.end_of_speech_ms.clamp(200, 5000));
+    vc.tuning = voice_tuning(cfg);
     Ok(vc)
+}
+
+/// The part of the voice configuration that applies live.
+pub fn voice_tuning(cfg: &Config) -> pal_voice::Tuning {
+    let mut keywords = vec!["Pando".to_owned()];
+    let name = cfg.assistant_name.trim();
+    if !name.is_empty() && name != "Pando" {
+        keywords.push(name.to_owned());
+    }
+    pal_voice::Tuning {
+        keywords,
+        end_of_speech: Duration::from_millis(cfg.voice.end_of_speech_ms.clamp(200, 5000)),
+        wake_phrases: cfg.voice.active_wake_phrases(),
+    }
+}
+
+/// How long to listen for a reply after an answer (zero = never).
+pub fn follow_up(cfg: &Config) -> Duration {
+    Duration::from_secs(cfg.voice.follow_up_secs.min(pal_config::MAX_FOLLOW_UP_SECS))
 }
 
 /// Pando conversation config. `served` = base URL of the `pando serve` Pal runs, which wins

@@ -82,8 +82,8 @@ Rules for AI agents working in this repository.
 - `crates/pal/src/settings.rs` — `pal settings` / tray "Settings…": spawns `pal-settings`
   (next to `pal`, else `PATH`) detached (own process group, reaped by a thread), no shell.
 - `crates/pal/src/reload.rs` — `ReloadPlan`: IPC `reload_config` re-reads `config.toml`;
-  colour, `[context]`, `model`, `memory.log_utterances`, `hotkey_help` and the Pando connection
-  (`[pando_serve]`, endpoint, profile) apply live; voice, memory on/off, `[decision]` and
+  colour, `assistant_name`, pause / wake phrase / follow-up (`VoiceSettings::copy_live`), `[context]`, `model`, `memory.log_utterances`, `hotkey_help` and the Pando connection
+  (`[pando_serve]`, endpoint, profile) apply live; the rest of `[voice]`, memory on/off, `[decision]` and
   unknown sections are reported as "restart needed". `pal colour` / tray colour now persist only the colour (re-read the file)
   so they never overwrite restart-only edits made by settings.
 - `crates/pal/src/pando_serve.rs` — the `pando serve` Pal runs in the active
@@ -91,7 +91,10 @@ Rules for AI agents working in this repository.
   SIGKILL, dies with the daemon). Owned by `daemon.rs::pando_loop`, which stops the old server
   before starting the next. Never signal a Pando that Pal did not start.
 - `crates/pal-voice/` — voice supervisor: `pando-stt`/`pando-tts` worker processes over
-  voice-proto, mic capture/playback (`audio`), energy VAD, fake worker for tests.
+  voice-proto, mic capture/playback (`audio`), energy VAD, fake worker for tests. `wake.rs` =
+  wake phrase matching; `Tuning` = the part that changes live (`VoiceHandle::tune`). The
+  worker's own hands-free mode is not used: its phrases are fixed. The wake phrase must stay
+  off by default (open microphone) and deaf while Pal speaks (no echo cancellation).
 - `crates/pal-pando/` — Pando conversation: discovery, chat SSE, sentence streaming, cancel,
   voice prompt builder. Chat bodies are built in `conversation.rs::chat_body` (adds
   `"profile"`, which `pando-client` lacks) and opened with `PandoClient::open_sse`.

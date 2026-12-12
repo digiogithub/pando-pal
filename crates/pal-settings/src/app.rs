@@ -85,6 +85,10 @@ pub enum Message {
     Voice(usize),
     Language(usize),
     EndOfSpeech(f64),
+    AssistantName(String),
+    WakeEnabled(bool),
+    WakePhrases(String),
+    FollowUp(f64),
     /// Row of the folder selector: 0 = none, then the listed folders.
     Folder(usize),
     FolderName(String),
@@ -338,25 +342,67 @@ impl App {
                 Message::Language,
             ));
         }
-        let eos = settings::section().title("Listening").add(settings::item(
-            format!(
-                "End of speech after {} ms of silence",
-                self.form.end_of_speech_ms
-            ),
-            widget::slider(
-                EOS_MIN_MS as f64..=EOS_MAX_MS as f64,
-                self.form.end_of_speech_ms as f64,
-                Message::EndOfSpeech,
+        let follow_up = match self.form.follow_up_secs {
+            0 => "After an answer, do not wait for a reply".to_owned(),
+            n => format!("After an answer, wait {n} s for a reply"),
+        };
+        let listening = settings::section()
+            .title("Listening")
+            .add(settings::item(
+                "Assistant name",
+                widget::text_input(
+                    pal_config::DEFAULT_ASSISTANT_NAME,
+                    &self.form.assistant_name,
+                )
+                .on_input(Message::AssistantName)
+                .width(Length::Fixed(320.0)),
+            ))
+            .add(
+                settings::item::builder("Start with a phrase")
+                    .description(
+                        "Keeps the microphone open. What it hears is checked on this computer \
+                         and not stored.",
+                    )
+                    .toggler(self.form.wake_enabled, Message::WakeEnabled),
             )
-            .step(EOS_STEP_MS as f64)
-            .width(Length::Fixed(220.0)),
-        ));
+            .add(settings::item(
+                "Phrases (separated by commas)",
+                widget::text_input("Hola Pando, Hola Pips", &self.form.wake_phrases)
+                    .on_input(Message::WakePhrases)
+                    .width(Length::Fixed(320.0)),
+            ))
+            .add(settings::item(
+                format!(
+                    "End of speech after {} ms of silence",
+                    self.form.end_of_speech_ms
+                ),
+                widget::slider(
+                    EOS_MIN_MS as f64..=EOS_MAX_MS as f64,
+                    self.form.end_of_speech_ms as f64,
+                    Message::EndOfSpeech,
+                )
+                .step(EOS_STEP_MS as f64)
+                .width(Length::Fixed(220.0)),
+            ))
+            .add(settings::item(
+                follow_up,
+                widget::slider(
+                    0.0..=pal_config::MAX_FOLLOW_UP_SECS as f64,
+                    self.form.follow_up_secs as f64,
+                    Message::FollowUp,
+                )
+                .step(1.0)
+                .width(Length::Fixed(220.0)),
+            ));
         widget::column::with_children(vec![
-            workers.into(),
+            listening.into(),
             voices.into(),
             lang.into(),
-            eos.into(),
-            restart_hint("Voice changes apply after restarting the daemon (`pal daemon`)."),
+            workers.into(),
+            restart_hint(
+                "\"Listening\" applies live when you save. Voice and language apply after \
+                 restarting the daemon (`pal daemon`).",
+            ),
         ])
         .spacing(12)
         .into()
@@ -810,6 +856,10 @@ impl cosmic::Application for App {
                 }
             }
             Message::EndOfSpeech(ms) => self.form.set_end_of_speech(ms),
+            Message::AssistantName(s) => self.form.assistant_name = s,
+            Message::WakeEnabled(on) => self.form.wake_enabled = on,
+            Message::WakePhrases(s) => self.form.wake_phrases = s,
+            Message::FollowUp(secs) => self.form.follow_up_secs = secs.round() as u64,
             Message::Folder(i) => {
                 self.form.folder = i
                     .checked_sub(1)

@@ -15,8 +15,8 @@ const MAX_TITLE_CHARS: usize = 120;
 /// Longest app id kept (characters).
 const MAX_APP_ID_CHARS: usize = 80;
 
-/// The voice persona prefix sent before every request.
-pub const PERSONA: &str = "[Pal, asistente de voz] Responde en español hablado, breve (1–3 frases), \
+/// The voice persona sent before every request, after `[<name>, asistente de voz] `.
+pub const PERSONA: &str = "Responde en español hablado, breve (1–3 frases), \
 sin markdown, sin listas, sin emojis y sin código salvo que se pida. Escribe números y símbolos \
 como se dicen. La pregunta viene de reconocimiento de voz y puede tener errores: interpreta la \
 intención. Si hace falta más detalle, ofrécelo en una frase.";
@@ -40,7 +40,14 @@ pub struct Ask {
     pub context: Option<AppContext>,
     /// Relevant facts from fast memory, most relevant first.
     pub facts: Vec<String>,
+    /// How the assistant is called. Empty = [`DEFAULT_NAME`].
+    pub assistant: String,
 }
+
+/// Assistant name when [`Ask::assistant`] is empty.
+pub const DEFAULT_NAME: &str = "Pal";
+/// Longest assistant name kept (characters).
+const MAX_NAME_CHARS: usize = 40;
 
 impl Ask {
     /// A plain question without context or facts.
@@ -95,7 +102,11 @@ fn facts_lines(facts: &[String]) -> Vec<String> {
 
 /// The full prompt for `ask`: persona, facts, app context, then the user's words.
 pub fn build_prompt(ask: &Ask) -> String {
-    let mut out = String::from(PERSONA);
+    let mut name = clip(&one_line(&ask.assistant), MAX_NAME_CHARS);
+    if name.is_empty() {
+        DEFAULT_NAME.clone_into(&mut name);
+    }
+    let mut out = format!("[{name}, asistente de voz] {PERSONA}");
     let facts = facts_lines(&ask.facts);
     if !facts.is_empty() {
         out.push_str("\nDatos que recuerdas del usuario:");
@@ -128,7 +139,10 @@ mod tests {
     #[test]
     fn plain_question() {
         let p = build_prompt(&Ask::new("  ¿Qué hora es?  "));
-        assert_eq!(p, format!("{PERSONA}\nUsuario: ¿Qué hora es?"));
+        assert_eq!(
+            p,
+            format!("[Pal, asistente de voz] {PERSONA}\nUsuario: ¿Qué hora es?")
+        );
     }
 
     #[test]
@@ -144,9 +158,10 @@ mod tests {
                 "  Vive en\tMurcia ".into(),
                 "".into(),
             ],
+            assistant: " Pips\n".into(),
         };
         let expected = format!(
-            "{PERSONA}\nDatos que recuerdas del usuario:\n- Se llama José\n- Vive en Murcia\n\
+            "[Pips, asistente de voz] {PERSONA}\nDatos que recuerdas del usuario:\n- Se llama José\n- Vive en Murcia\n\
              App activa: org.mozilla.firefox — ventana «Rust Book»\nUsuario: resume esto"
         );
         assert_eq!(build_prompt(&ask), expected);
@@ -161,7 +176,7 @@ mod tests {
                 app_id: "org.gnome.Terminal".into(),
                 title: None,
             }),
-            facts: vec![],
+            ..Ask::default()
         };
         let p = build_prompt(&ask);
         assert!(p.contains("\nApp activa: org.gnome.Terminal\nUsuario: hola"));
@@ -176,7 +191,7 @@ mod tests {
                 app_id: " ".into(),
                 title: Some("x".into()),
             }),
-            facts: vec![],
+            ..Ask::default()
         };
         assert!(!build_prompt(&ask).contains("App activa"));
     }
@@ -203,6 +218,7 @@ mod tests {
                 title: Some(long.clone()),
             }),
             facts: vec![long],
+            ..Ask::default()
         };
         let p = build_prompt(&ask);
         let fact_line = p.lines().find(|l| l.starts_with("- ")).unwrap_or_default();

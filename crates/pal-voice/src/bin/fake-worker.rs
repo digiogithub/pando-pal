@@ -1,10 +1,11 @@
 //! Fake voice worker for tests: speaks `voice-proto` on stdin/stdout like `pando-stt` /
 //! `pando-tts`, without models.
 //!
-//! Usage: `fake-worker stt|tts [--version N] [--final TEXT] [--crash-once MARKER]
+//! Usage: `fake-worker stt|tts [--version N] [--final TEXT] [--transcribe TEXT] [--crash-once MARKER]
 //!         [--fail-load] [--ms-per-char N]`
 //! - `stt`: `StreamChunk` -> `Partial` ("parcial N"), `StreamStop` -> `Transcript` (the
-//!   `--final` text, default "hola pal"), `Transcribe` -> `Transcript`.
+//!   `--final` text, default "hola pal"), `Transcribe` -> `Transcript` (the
+//!   `--transcribe` text, default the `--final` one).
 //! - `tts`: `Synth` -> sine-wave `Pcm` chunks (22 050 Hz, 100 ms each, `--ms-per-char` of
 //!   audio per character, default 10) then `SynthDone`.
 //! - `--version N`: answer `Hello` with protocol version N (mismatch tests).
@@ -22,6 +23,7 @@ struct Opts {
     role: Role,
     version: u16,
     final_text: String,
+    transcribe_text: Option<String>,
     crash_once: Option<std::path::PathBuf>,
     fail_load: bool,
     ms_per_char: u32,
@@ -38,6 +40,7 @@ fn parse() -> Result<Opts, String> {
         role,
         version: PROTOCOL_VERSION,
         final_text: "hola pal".into(),
+        transcribe_text: None,
         crash_once: None,
         fail_load: false,
         ms_per_char: 10,
@@ -47,6 +50,7 @@ fn parse() -> Result<Opts, String> {
         match a.as_str() {
             "--version" => o.version = val()?.parse().map_err(|e| format!("{e}"))?,
             "--final" => o.final_text = val()?,
+            "--transcribe" => o.transcribe_text = Some(val()?),
             "--crash-once" => o.crash_once = Some(val()?.into()),
             "--fail-load" => o.fail_load = true,
             "--ms-per-char" => o.ms_per_char = val()?.parse().map_err(|e| format!("{e}"))?,
@@ -122,13 +126,17 @@ fn serve(
                     },
                 )?;
             }
-            ToWorker::StreamStop { id } | ToWorker::Transcribe { id, .. } => {
+            ref m @ (ToWorker::StreamStop { id } | ToWorker::Transcribe { id, .. }) => {
                 chunks = 0;
+                let text = match (m, &o.transcribe_text) {
+                    (ToWorker::Transcribe { .. }, Some(t)) => t,
+                    _ => &o.final_text,
+                };
                 write_msg(
                     w,
                     &FromWorker::Transcript {
                         id,
-                        text: o.final_text.clone(),
+                        text: text.clone(),
                         lang: "es".into(),
                         words: Vec::new(),
                         ttft_ms: None,

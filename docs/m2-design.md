@@ -44,7 +44,7 @@ impl VoiceHandle {
     async fn stop_speaking(&self);     // barge-in: flush queue + stop playback
 }
 pub enum VoiceEvent { Ready, WorkerDown { role, reason }, Partial(String), Final(String),
-                      EndOfSpeech /* VAD silence ≥ ~600 ms while listening */,
+                      EndOfSpeech /* VAD silence ≥ `end_of_speech_ms` (1200) while listening */,
                       MicLevel(f32), SpeechLevel(f32), SpeakingStarted(u64), SpeakingFinished(u64),
                       Error(String) }
 ```
@@ -169,6 +169,28 @@ level) → Final transcript (on second click or EndOfSpeech) → memory.resolve 
 sentence) → TTS per sentence (character Speaking with speech level) → Idle. Click while
 Thinking/Speaking = barge-in: stop_speaking + cancel. Offline Pando → character Offline,
 local intents still work.
+
+## Wake phrase and follow-up (2026-12-13)
+
+- **Wake phrase** (`wake_enabled`, `wake_phrases`; supersedes Q7). With it on the microphone
+  stays open while idle or thinking. The energy VAD cuts utterances (300 ms gap, 500 ms
+  pre-roll); the first 2.5 s at most go to `pando-stt` as a one-shot `Transcribe` with the
+  phrases as keywords (about 40 ms), and `wake.rs` compares the start of the text: one
+  wrong letter allowed in phrases of 6 letters or more, one extra word allowed before it.
+  On a match the audio already captured opens a normal stream, so a request in the same
+  breath is not lost, and the phrase is removed from its transcript. `VoiceEvent::Wake` tells
+  the controller; alone, the phrase gives 6 s to speak.
+- The worker's `HandsFree` mode is not used: its phrases are fixed ("oye pando" …).
+- Not heard while Pal speaks, nor 300 ms after: there is no echo cancellation.
+- **Follow-up** (`follow_up_secs`, 5). When an answer to a spoken turn finishes playing
+  without interruption or error, the controller opens a new turn with
+  `Effect::ListenFor`. Without speech the engine sends `NoSpeech` and Pal goes idle without
+  reacting. Not after `pal ask`, nor when Pando waits for an approval or an answer (a new
+  question would cancel that run). Short thanks and goodbyes close it locally.
+- Checked with the real models and synthetic speech through `FakeAudio` (two Piper voices):
+  5 of 6 phrases woke Pal and 4 other sentences did not. The miss was a bare "Hola Pips":
+  the name is short, and Whistle reads it worse alone than followed by a request. Not yet
+  measured with a real microphone and room.
 
 ## Implementation notes (2026-12-11, crate code is authoritative)
 

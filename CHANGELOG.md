@@ -3,6 +3,23 @@
 All notable changes to Pando Pal. Format: [Keep a Changelog](https://keepachangelog.com/);
 versions follow semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- **Wake phrase.** Say "Hola Pando" or "Hola Pips" (any phrases you choose) to start
+  listening, alone or with the request in the same sentence. Off by default because the
+  microphone stays open while it is on; audio is checked locally and not stored.
+- **Follow-up.** After a spoken answer Pal listens 5 s for a reply (`follow_up_secs`, 0 =
+  off). "Gracias", "nada más" and similar end the conversation.
+- **Assistant name** (`assistant_name`, default "Pips"), sent to Pando with every question.
+
+### Changed
+
+- The pause that ends a question is 1200 ms by default instead of 600. An existing
+  `config.toml` keeps its value.
+- Pause, wake phrase, follow-up and name apply live when saved.
+
 ## [0.1.0] — 2026-12-12
 
 First version: an animated companion on the COSMIC desktop that talks with you.

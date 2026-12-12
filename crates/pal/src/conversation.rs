@@ -142,6 +142,8 @@ pub enum Event {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     StartListening,
+    /// Listen for a reply to what was just spoken; give up after this long without speech.
+    ListenFor(Duration),
     StopListening,
     /// Speak `text` as TTS utterance `id`.
     Speak {
@@ -238,6 +240,12 @@ pub struct Controller {
     /// This turn is about Pando being offline (character `Offline`).
     offline_turn: bool,
     silent: bool,
+    /// This turn came from the microphone and its answer may be replied to.
+    can_follow_up: bool,
+    /// This turn started by listening for a reply ([`Effect::ListenFor`]).
+    following_up: bool,
+    /// How long to listen for a reply after a spoken answer (zero = never).
+    follow_up: Duration,
     muted: bool,
     sleeping: bool,
     stt_ok: bool,
@@ -286,6 +294,9 @@ impl Controller {
             last_decision: None,
             offline_turn: false,
             silent: false,
+            can_follow_up: false,
+            following_up: false,
+            follow_up: Duration::ZERO,
             muted: false,
             sleeping: false,
             stt_ok: false,
@@ -365,6 +376,11 @@ impl Controller {
         }
     }
 
+    /// How long to listen for a reply after a spoken answer (zero = never).
+    pub fn set_follow_up(&mut self, wait: Duration) {
+        self.follow_up = wait;
+    }
+
     /// Enables the System One fast path (the daemon passes `[decision] enabled`).
     pub fn set_decision(&mut self, enabled: bool) {
         self.decision_enabled = enabled;
@@ -420,7 +436,7 @@ impl Controller {
                 }
                 self.set_phase(Phase::Thinking, now);
                 self.speak(&text, now, &mut fx);
-                self.maybe_finish(now);
+                self.maybe_finish(now, &mut fx);
             }
             Event::Voice(v) => self.on_voice(v, now, &mut fx),
             Event::Reply { turn, ev } => {
@@ -441,7 +457,7 @@ impl Controller {
                         self.report.error = Some(error);
                         self.speak(say::PANDO_ERROR, now, &mut fx);
                     }
-                    self.maybe_finish(now);
+                    self.maybe_finish(now, &mut fx);
                 }
             }
             Event::Pando(s) => self.pando = s,
@@ -477,7 +493,7 @@ impl Controller {
                     });
                     self.ask_pando(req.text, now, &mut fx);
                 }
-                self.maybe_finish(now);
+                self.maybe_finish(now, &mut fx);
             }
             Phase::Transcribing if age >= TRANSCRIBE_TIMEOUT => {
                 tracing::warn!("no transcript after {age:?}; giving up");
@@ -492,7 +508,7 @@ impl Controller {
                 self.report.error = Some("pando timed out".to_owned());
                 self.speak(say::PANDO_SLOW, now, &mut fx);
                 self.since = Some(now);
-                self.maybe_finish(now);
+                self.maybe_finish(now, &mut fx);
             }
             Phase::Thinking | Phase::Speaking if !self.pando_pending && age >= SPEAK_TIMEOUT => {
                 tracing::warn!("playback did not finish in {age:?}");
@@ -534,7 +550,25 @@ impl Controller {
             return;
         }
         fx.push(Effect::StartListening);
+        self.can_follow_up = true;
         self.set_phase(Phase::Listening, now);
+    }
+
+    /// The wake phrase was said: the engine is listening already.
+    fn on_wake(&mut self, now: Instant, fx: &mut Vec<Effect>) {
+        match self.phase {
+            Phase::Idle | Phase::Thinking => {
+                self.interrupt(now, fx);
+                self.begin_turn(now, fx);
+                self.can_follow_up = true;
+                fx.push(Effect::Show);
+                self.set_phase(Phase::Listening, now);
+            }
+            // A click or a follow-up came first: both sides are listening already.
+            Phase::Listening => {}
+            // Pal began to speak meanwhile.
+            _ => fx.push(Effect::StopListening),
+        }
     }
 
     fn stop_listening(&mut self, now: Instant, fx: &mut Vec<Effect>) {
@@ -551,6 +585,8 @@ impl Controller {
         self.decision_pending = None;
         self.offline_turn = false;
         self.silent = false;
+        self.can_follow_up = false;
+        self.following_up = false;
         self.sleeping = false;
         self.report = TurnReport::default();
         self.marks = Marks::default();
@@ -603,13 +639,25 @@ impl Controller {
         }
     }
 
-    fn maybe_finish(&mut self, now: Instant) {
+    fn maybe_finish(&mut self, now: Instant, fx: &mut Vec<Effect>) {
         if matches!(self.phase, Phase::Thinking | Phase::Speaking)
             && !self.pando_pending
             && self.decision_pending.is_none()
             && self.outstanding.is_empty()
         {
+            let reply = self.phase == Phase::Speaking
+                && self.can_follow_up
+                && self.report.error.is_none()
+                && !self.follow_up.is_zero()
+                && self.stt_ok;
             self.finish(now);
+            if reply {
+                self.begin_turn(now, fx);
+                self.can_follow_up = true;
+                self.following_up = true;
+                fx.push(Effect::ListenFor(self.follow_up));
+                self.set_phase(Phase::Listening, now);
+            }
         }
     }
 
@@ -643,7 +691,16 @@ impl Controller {
         self.report.text = text.clone();
         if text.is_empty() {
             self.report.route = "empty".to_owned();
-            fx.push(Effect::React);
+            // Noise after an answer is no reason to react: nobody asked Pal to listen.
+            if !self.following_up {
+                fx.push(Effect::React);
+            }
+            self.finish(now);
+            return;
+        }
+        if self.following_up && is_closer(&text) {
+            tracing::info!(text = %text, "conversation closed");
+            self.report.route = "local:close".to_owned();
             self.finish(now);
             return;
         }
@@ -675,7 +732,7 @@ impl Controller {
             }
             Resolution::Unsure { .. } | Resolution::None => self.ask_pando(text, now, fx),
         }
-        self.maybe_finish(now);
+        self.maybe_finish(now, fx);
     }
 
     /// System One answered (or failed): run the confirmed intent, otherwise ask Pando.
@@ -717,7 +774,7 @@ impl Controller {
                 self.ask_pando(req.text, now, fx);
             }
         }
-        self.maybe_finish(now);
+        self.maybe_finish(now, fx);
     }
 
     fn ask_pando(&mut self, text: String, now: Instant, fx: &mut Vec<Effect>) {
@@ -739,6 +796,8 @@ impl Controller {
                 text,
                 context: None,
                 facts,
+                // Filled by the daemon, like the context.
+                assistant: String::new(),
             },
         });
     }
@@ -844,12 +903,15 @@ impl Controller {
             ReplyEvent::NeedsApproval(what) => {
                 tracing::info!(%what, "pando needs approval");
                 self.pando_pending = false;
+                // A spoken reply would cancel the run that waits in Pando.
+                self.can_follow_up = false;
                 fx.push(Effect::Notice(Some(notice::APPROVAL.to_owned())));
                 self.speak(say::APPROVAL, now, fx);
             }
             ReplyEvent::Question(q) => {
                 tracing::info!(question = %q, "pando asked a question");
                 self.pando_pending = false;
+                self.can_follow_up = false;
                 fx.push(Effect::Notice(Some(notice::QUESTION.to_owned())));
                 self.speak(say::QUESTION, now, fx);
             }
@@ -865,7 +927,7 @@ impl Controller {
                 self.offline_notice(now, fx);
             }
         }
-        self.maybe_finish(now);
+        self.maybe_finish(now, fx);
     }
 
     fn on_voice(&mut self, v: VoiceEvent, now: Instant, fx: &mut Vec<Effect>) {
@@ -894,7 +956,7 @@ impl Controller {
                     _ => {
                         self.tts_ok = false;
                         self.outstanding.clear();
-                        self.maybe_finish(now);
+                        self.maybe_finish(now, fx);
                     }
                 }
             }
@@ -914,6 +976,13 @@ impl Controller {
                     self.stop_listening(now, fx);
                 }
             }
+            VoiceEvent::Wake => self.on_wake(now, fx),
+            VoiceEvent::NoSpeech => {
+                if matches!(self.phase, Phase::Listening | Phase::Transcribing) {
+                    self.report.route = "empty".to_owned();
+                    self.finish(now);
+                }
+            }
             VoiceEvent::SpeakingStarted(id) => {
                 if self.outstanding.contains(&id) {
                     if let Some((first, at)) = self.marks.first_speak
@@ -927,7 +996,7 @@ impl Controller {
             }
             VoiceEvent::SpeakingFinished(id) => {
                 if self.outstanding.remove(&id) {
-                    self.maybe_finish(now);
+                    self.maybe_finish(now, fx);
                 }
             }
             VoiceEvent::Error(e) => {
@@ -1012,6 +1081,40 @@ impl Controller {
             )),
         }
     }
+}
+
+/// Short thanks or goodbyes that end a conversation instead of asking Pando something, which
+/// would answer and listen again.
+fn is_closer(text: &str) -> bool {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect()
+        })
+        .filter(|w: &String| !w.is_empty())
+        .collect();
+    matches!(
+        words.join(" ").as_str(),
+        "gracias"
+            | "muchas gracias"
+            | "vale gracias"
+            | "no gracias"
+            | "nada"
+            | "nada más"
+            | "nada más gracias"
+            | "ya está"
+            | "eso es todo"
+            | "adiós"
+            | "hasta luego"
+            | "thanks"
+            | "thank you"
+            | "that's all"
+            | "thats all"
+            | "bye"
+    )
 }
 
 fn pando_down(s: &PandoStatus) -> bool {
@@ -1475,6 +1578,117 @@ mod tests {
             },
         );
         assert_eq!(speaks(&fx)[0].0, say::PANDO_ERROR);
+    }
+
+    /// Speaks `answer` from Pando to the end of playback; returns the effects of its end.
+    fn answered(t: &mut T, answer: &str) -> Vec<Effect> {
+        let s = speaks(&t.reply(10, ReplyEvent::Sentence(answer.into())));
+        t.voice(0, VoiceEvent::SpeakingStarted(s[0].1));
+        t.reply(0, ReplyEvent::Done);
+        t.voice(10, VoiceEvent::SpeakingFinished(s[0].1))
+    }
+
+    #[test]
+    fn listens_for_a_reply_after_an_answer() {
+        let wait = Duration::from_secs(5);
+        let mut t = T::new();
+        t.utter("¿qué tiempo hace?");
+        answered(&mut t, "Sol.");
+        assert_eq!(t.c.phase(), Phase::Idle, "off unless configured");
+
+        t.c.set_follow_up(wait);
+        t.utter("¿qué tiempo hace?");
+        let fx = answered(&mut t, "Sol.");
+        assert!(fx.contains(&Effect::ListenFor(wait)), "{fx:?}");
+        assert_eq!(t.c.phase(), Phase::Listening);
+        // A reply is a normal turn, and can be replied to again.
+        t.voice(0, VoiceEvent::EndOfSpeech);
+        let fx = t.voice(0, VoiceEvent::Final("¿y mañana?".into()));
+        assert!(asked(&fx).is_some());
+        let fx = answered(&mut t, "Lluvia.");
+        assert!(fx.contains(&Effect::ListenFor(wait)));
+        // Nobody speaks: back to idle, without a reaction.
+        let fx = t.voice(0, VoiceEvent::NoSpeech);
+        assert!(fx.is_empty(), "{fx:?}");
+        assert_eq!(t.c.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn click_closes_the_wait_for_a_reply() {
+        let mut t = T::new();
+        t.c.set_follow_up(Duration::from_secs(5));
+        t.utter("¿qué tiempo hace?");
+        answered(&mut t, "Sol.");
+        assert_eq!(t.ev(0, Event::Talk), [Effect::StopListening]);
+        assert!(t.voice(0, VoiceEvent::NoSpeech).is_empty());
+        assert_eq!(t.c.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn thanks_and_noise_end_the_conversation() {
+        let mut t = T::new();
+        t.c.set_follow_up(Duration::from_secs(5));
+        for end in ["Muchas gracias.", ""] {
+            t.utter("¿qué tiempo hace?");
+            answered(&mut t, "Sol.");
+            t.voice(0, VoiceEvent::EndOfSpeech);
+            let fx = t.voice(0, VoiceEvent::Final(end.into()));
+            assert!(fx.is_empty(), "{end:?}: {fx:?}");
+            assert_eq!(t.c.phase(), Phase::Idle);
+        }
+        // Said first, it is a question like any other.
+        assert!(asked(&t.utter("gracias")).is_some());
+    }
+
+    #[test]
+    fn no_reply_expected_after_text_turns_errors_or_approvals() {
+        let mut t = T::new();
+        t.c.set_follow_up(Duration::from_secs(5));
+        t.ev(
+            0,
+            Event::Ask {
+                text: "¿qué tiempo hace?".into(),
+                silent: false,
+                reply: None,
+            },
+        );
+        answered(&mut t, "Sol.");
+        assert_eq!(t.c.phase(), Phase::Idle);
+        for ev in [
+            ReplyEvent::NeedsApproval("bash".into()),
+            ReplyEvent::Question("¿cuál?".into()),
+            ReplyEvent::Error("boom".into()),
+        ] {
+            t.utter("haz algo");
+            let s = speaks(&t.reply(0, ev));
+            t.voice(0, VoiceEvent::SpeakingStarted(s[0].1));
+            t.voice(0, VoiceEvent::SpeakingFinished(s[0].1));
+            assert_eq!(t.c.phase(), Phase::Idle);
+        }
+    }
+
+    #[test]
+    fn wake_phrase_starts_a_turn() {
+        let mut t = T::new();
+        let fx = t.voice(0, VoiceEvent::Wake);
+        assert!(fx.contains(&Effect::Show));
+        assert!(!fx.contains(&Effect::StartListening), "already listening");
+        assert_eq!(t.c.phase(), Phase::Listening);
+        t.voice(0, VoiceEvent::EndOfSpeech);
+        let fx = t.voice(0, VoiceEvent::Final("¿qué tiempo hace?".into()));
+        assert!(asked(&fx).is_some());
+        // While Pando thinks it interrupts, like a click.
+        let fx = t.voice(0, VoiceEvent::Wake);
+        assert!(fx.contains(&Effect::Cancel));
+        assert_eq!(t.c.phase(), Phase::Listening);
+        // A click a moment earlier: the same listening, not a second one.
+        assert!(t.voice(0, VoiceEvent::Wake).is_empty());
+        assert_eq!(t.c.phase(), Phase::Listening);
+        // Out of place: the engine must not be left listening.
+        t.voice(0, VoiceEvent::EndOfSpeech);
+        let fx = t.voice(0, VoiceEvent::Wake);
+        assert_eq!(fx, [Effect::StopListening]);
+        assert_eq!(t.c.phase(), Phase::Transcribing);
     }
 
     #[test]

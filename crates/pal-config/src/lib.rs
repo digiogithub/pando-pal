@@ -149,6 +149,46 @@ pub struct VoiceSettings {
     pub language: String,
     /// Silence after speech that ends listening (milliseconds).
     pub end_of_speech_ms: u64,
+    /// Start listening when one of `wake_phrases` is said. Off by default because the
+    /// microphone stays open while it is on (audio is checked locally and never stored).
+    pub wake_enabled: bool,
+    /// What to say to start listening.
+    pub wake_phrases: Vec<String>,
+    /// After a spoken answer, keep listening this many seconds for a reply (0 = off).
+    pub follow_up_secs: u64,
+}
+
+/// Longest `follow_up_secs`.
+pub const MAX_FOLLOW_UP_SECS: u64 = 30;
+
+/// Default `end_of_speech_ms`: long enough for a pause to think in the middle of a sentence.
+pub const DEFAULT_END_OF_SPEECH_MS: u64 = 1200;
+
+impl VoiceSettings {
+    /// A change from `self` to `new` needs the voice engine to start again. The rest
+    /// (pauses, wake phrase, follow-up) applies live.
+    pub fn needs_restart(&self, new: &Self) -> bool {
+        let mut probe = self.clone();
+        probe.copy_live(new);
+        probe != *new
+    }
+
+    /// Takes over the settings that apply live.
+    pub fn copy_live(&mut self, new: &Self) {
+        self.end_of_speech_ms = new.end_of_speech_ms;
+        self.wake_enabled = new.wake_enabled;
+        self.wake_phrases.clone_from(&new.wake_phrases);
+        self.follow_up_secs = new.follow_up_secs;
+    }
+
+    /// The phrases in use: none when the wake phrase is off.
+    pub fn active_wake_phrases(&self) -> Vec<String> {
+        self.wake_phrases
+            .iter()
+            .map(|p| p.trim().to_owned())
+            .filter(|p| self.wake_enabled && !p.is_empty())
+            .collect()
+    }
 }
 
 impl Default for VoiceSettings {
@@ -159,7 +199,10 @@ impl Default for VoiceSettings {
             models_dir: None,
             voice: DEFAULT_VOICE.to_owned(),
             language: "es".to_owned(),
-            end_of_speech_ms: 600,
+            end_of_speech_ms: DEFAULT_END_OF_SPEECH_MS,
+            wake_enabled: false,
+            wake_phrases: vec!["Hola Pando".to_owned(), "Hola Pips".to_owned()],
+            follow_up_secs: 5,
         }
     }
 }
@@ -293,6 +336,9 @@ pub fn folder_name(path: &Path) -> String {
     )
 }
 
+/// Default `assistant_name`: Pips, "Pando interactive pal system".
+pub const DEFAULT_ASSISTANT_NAME: &str = "Pips";
+
 /// Default hotkey help text: Pal does not grab keys itself, COSMIC runs `pal talk`.
 pub const DEFAULT_HOTKEY_HELP: &str =
     "COSMIC Settings > Keyboard > Custom shortcuts: add a shortcut that runs `pal talk`";
@@ -303,6 +349,8 @@ pub const DEFAULT_HOTKEY_HELP: &str =
 pub struct Config {
     /// Character colour.
     pub colour: Colour,
+    /// How the assistant calls itself (sent to Pando with every question).
+    pub assistant_name: String,
     /// Voice settings. The M1 form `voice = "<id>"` is still accepted.
     #[serde(deserialize_with = "voice_compat")]
     pub voice: VoiceSettings,
@@ -334,6 +382,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             colour: Colour::default(),
+            assistant_name: DEFAULT_ASSISTANT_NAME.to_owned(),
             voice: VoiceSettings::default(),
             pando_endpoint: None,
             model: Some(SUGGESTED_VOICE_MODEL.to_owned()),
@@ -504,6 +553,23 @@ mod tests {
     }
 
     #[test]
+    fn live_voice_settings() {
+        let old = VoiceSettings::default();
+        assert!(old.active_wake_phrases().is_empty(), "off by default");
+        let mut new = VoiceSettings {
+            end_of_speech_ms: 2000,
+            wake_enabled: true,
+            wake_phrases: vec![" Hola Pips ".to_owned(), String::new()],
+            follow_up_secs: 0,
+            ..old.clone()
+        };
+        assert!(!old.needs_restart(&new));
+        assert_eq!(new.active_wake_phrases(), ["Hola Pips"]);
+        new.language = "en".to_owned();
+        assert!(old.needs_restart(&new));
+    }
+
+    #[test]
     fn missing_model_key_means_pando_decides() -> Result<(), ConfigError> {
         let c = Config::parse("colour = \"menta\"\n", Path::new("x"))?;
         assert_eq!(c.model, None);
@@ -521,7 +587,7 @@ mod tests {
         assert_eq!(c.model.as_deref(), Some(SUGGESTED_VOICE_MODEL));
         assert_eq!(c.voice.voice, DEFAULT_VOICE);
         assert_eq!(c.voice.language, "es");
-        assert_eq!(c.voice.end_of_speech_ms, 600);
+        assert_eq!(c.voice.end_of_speech_ms, DEFAULT_END_OF_SPEECH_MS);
         assert_eq!(c.voice.stt_worker, None);
         assert_eq!(c.voice.models_dir, None);
         assert!(c.memory.enabled);

@@ -16,6 +16,7 @@
 mod backend;
 mod engine;
 pub mod vad;
+pub mod wake;
 mod worker;
 
 use std::path::{Path, PathBuf};
@@ -56,12 +57,32 @@ pub struct VoiceConfig {
     pub language: String,
     /// TTS speed factor (1.0 = normal).
     pub speed: f32,
+    /// What can change while the engine runs.
+    pub tuning: Tuning,
+    /// Worker restart policy.
+    pub backoff: Backoff,
+}
+
+/// The part of the configuration that applies live ([`VoiceHandle::tune`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tuning {
     /// STT biasing phrases ("Pando", project names).
     pub keywords: Vec<String>,
     /// Silence after speech that produces [`VoiceEvent::EndOfSpeech`].
     pub end_of_speech: Duration,
-    /// Worker restart policy.
-    pub backoff: Backoff,
+    /// Phrases that start listening. Empty = off; otherwise the microphone stays open and
+    /// everything said is checked locally by `pando-stt` (nothing is stored).
+    pub wake_phrases: Vec<String>,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            keywords: vec!["Pando".into()],
+            end_of_speech: Duration::from_millis(1200),
+            wake_phrases: Vec::new(),
+        }
+    }
 }
 
 impl VoiceConfig {
@@ -79,8 +100,7 @@ impl VoiceConfig {
             speaker: String::new(),
             language: "es".into(),
             speed: 1.0,
-            keywords: vec!["Pando".into()],
-            end_of_speech: Duration::from_millis(600),
+            tuning: Tuning::default(),
             backoff: Backoff::default(),
         }
     }
@@ -129,6 +149,11 @@ pub enum VoiceEvent {
     Final(String),
     /// While listening: speech was followed by at least `end_of_speech` of silence.
     EndOfSpeech,
+    /// A wake phrase was heard: the engine is listening now, as after
+    /// [`VoiceHandle::start_listening`]. The phrase is not part of the transcript.
+    Wake,
+    /// Listening ended by itself: nobody spoke in the time given (no transcript follows).
+    NoSpeech,
     /// Normalised microphone level 0..=1, about 25 Hz while listening.
     MicLevel(f32),
     /// Normalised output level 0..=1, about 30 Hz while speaking (a final 0.0 when it stops).
@@ -153,9 +178,14 @@ pub enum VoiceError {
 
 #[derive(Debug)]
 pub(crate) enum Cmd {
-    StartListening,
+    /// `Some` = give up when nobody speaks for that long.
+    StartListening(Option<Duration>),
     StopListening,
-    Speak { text: String, utterance: u64 },
+    Tune(Tuning),
+    Speak {
+        text: String,
+        utterance: u64,
+    },
     StopSpeaking,
     Shutdown(oneshot::Sender<()>),
 }
@@ -170,7 +200,19 @@ pub struct VoiceHandle {
 impl VoiceHandle {
     /// Open the microphone and stream 16 kHz audio to STT.
     pub async fn start_listening(&self) {
-        let _ = self.tx.send(Cmd::StartListening);
+        let _ = self.tx.send(Cmd::StartListening(None));
+    }
+
+    /// Listen for an answer to what was just spoken: like
+    /// [`start_listening`](Self::start_listening), but [`VoiceEvent::NoSpeech`] ends it when
+    /// nobody speaks within `wait`.
+    pub async fn listen_for(&self, wait: Duration) {
+        let _ = self.tx.send(Cmd::StartListening(Some(wait)));
+    }
+
+    /// Change the live part of the configuration.
+    pub async fn tune(&self, tuning: Tuning) {
+        let _ = self.tx.send(Cmd::Tune(tuning));
     }
 
     /// Close the microphone; the transcript arrives as [`VoiceEvent::Final`].

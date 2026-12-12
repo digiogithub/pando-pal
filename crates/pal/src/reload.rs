@@ -3,8 +3,8 @@
 //!
 //! Live: colour, `[context]` (read at every Pando request), `memory.log_utterances` (pause
 //! learning), the Pando `model` (from the next turn on), the rest of the Pando connection
-//! (`[pando_serve]` folder, endpoint, profile: the connection is rebuilt) and `hotkey_help`.
-//! Everything else (voice, memory on/off, `[decision]`, any section added later) is reported as "restart needed" and only takes effect after
+//! (`[pando_serve]` folder, endpoint, profile: the connection is rebuilt), the assistant name,
+//! how Pal listens (pause, wake phrase, follow-up) and `hotkey_help`. Everything else (voice, memory on/off, `[decision]`, any section added later) is reported as "restart needed" and only takes effect after
 //! `pal daemon` restarts.
 
 use pal_config::{Colour, Config};
@@ -22,6 +22,8 @@ pub struct ReloadPlan {
     pub model: bool,
     /// The Pando folder, command, endpoint or profile changed (live: reconnect).
     pub pando: bool,
+    /// Pause length, wake phrase, follow-up or the assistant name changed (live).
+    pub listening: bool,
     /// Only the list of folders changed (live: tray menu, names).
     pub folders: bool,
     /// Changed fields that only apply after a daemon restart.
@@ -41,10 +43,15 @@ impl ReloadPlan {
                 || old.pando_serve.command != new.pando_serve.command
                 || old.pando_endpoint != new.pando_endpoint
                 || old.pando_profile != new.pando_profile,
+            listening: old.assistant_name != new.assistant_name || {
+                let mut v = old.voice.clone();
+                v.copy_live(&new.voice);
+                v != old.voice
+            },
             folders: old.pando_serve.folders != new.pando_serve.folders,
             restart: Vec::new(),
         };
-        if old.voice != new.voice {
+        if old.voice.needs_restart(&new.voice) {
             plan.restart.push("voice");
         }
         if old.memory.enabled != new.memory.enabled {
@@ -56,6 +63,7 @@ impl ReloadPlan {
         // Anything else (sections added later): compare with every known field equalised.
         let mut probe = new.clone();
         probe.colour = old.colour;
+        probe.assistant_name.clone_from(&old.assistant_name);
         probe.voice = old.voice.clone();
         probe.pando_endpoint.clone_from(&old.pando_endpoint);
         probe.model.clone_from(&old.model);
@@ -85,6 +93,9 @@ impl ReloadPlan {
         }
         if self.pando {
             applied.push("pando");
+        }
+        if self.listening {
+            applied.push("listening");
         }
         if self.folders {
             applied.push("folder list");
@@ -149,6 +160,20 @@ mod tests {
     }
 
     #[test]
+    fn listening_changes_are_live() {
+        let old = Config::default();
+        let mut new = old.clone();
+        new.voice.wake_enabled = true;
+        new.voice.end_of_speech_ms += 100;
+        let p = ReloadPlan::new(&old, &new);
+        assert!(p.listening && p.restart.is_empty());
+        assert_eq!(p.summary(), "applied: listening");
+        let mut new = old.clone();
+        new.assistant_name = "Ana".to_owned();
+        assert!(ReloadPlan::new(&old, &new).listening);
+    }
+
+    #[test]
     fn pando_changes_are_live() {
         let old = Config::default();
         let mut new = old.clone();
@@ -172,7 +197,7 @@ mod tests {
     fn restart_changes() {
         let old = Config::default();
         let mut new = old.clone();
-        new.voice.end_of_speech_ms = 900;
+        new.voice.language = "en".to_owned();
         new.memory.enabled = false;
         new.decision.enabled = !old.decision.enabled;
         let p = ReloadPlan::new(&old, &new);

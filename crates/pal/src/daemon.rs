@@ -80,6 +80,8 @@ enum Input {
 #[derive(Debug)]
 enum VoiceCmd {
     Start,
+    ListenFor(Duration),
+    Tune(pal_voice::Tuning),
     Stop,
     Speak(String, u64),
     StopSpeaking,
@@ -184,7 +186,12 @@ impl Core {
             character: self.director.char_state().name().to_owned(),
             forced_state: self.director.forced().is_some(),
             outputs: self.director.outputs(),
-            voice: self.conv.voice_status().to_owned(),
+            voice: match self.config.voice.active_wake_phrases() {
+                p if !p.is_empty() && self.conv.voice_status() == "ready" => {
+                    format!("ready, waiting for {p:?}")
+                }
+                _ => self.conv.voice_status().to_owned(),
+            },
             pando: self.conv.pando_label(),
             pando_folder: match &self.config.pando_serve {
                 s @ PandoServeSettings {
@@ -249,6 +256,9 @@ impl Core {
                 Effect::StartListening => {
                     self.voice(VoiceCmd::Start);
                 }
+                Effect::ListenFor(wait) => {
+                    self.voice(VoiceCmd::ListenFor(wait));
+                }
                 Effect::StopListening => {
                     self.voice(VoiceCmd::Stop);
                 }
@@ -265,6 +275,7 @@ impl Core {
                         .director
                         .focus()
                         .map(|(app_id, title)| Focus { app_id, title });
+                    ask.assistant.clone_from(&self.config.assistant_name);
                     ask.context = conversation::app_context(focus, &self.config.context);
                     info!(turn, context = ?ask.context, facts = ask.facts.len(), "asking pando");
                     if !self.pando(PandoCmd::Ask { turn, ask }) {
@@ -512,6 +523,12 @@ impl Core {
         self.config.pando_profile.clone_from(&new.pando_profile);
         if plan.pando {
             self.reconnect();
+        }
+        if plan.listening {
+            self.config.voice.copy_live(&new.voice);
+            self.config.assistant_name.clone_from(&new.assistant_name);
+            self.conv.set_follow_up(services::follow_up(&self.config));
+            self.voice(VoiceCmd::Tune(services::voice_tuning(&self.config)));
         }
         self.config.context = new.context.clone();
         self.config.memory.log_utterances = new.memory.log_utterances;
@@ -853,6 +870,7 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     }
     let mut conv = Controller::new(memory, Box::new(services::SystemPorts));
     conv.set_decision(config.decision.enabled);
+    conv.set_follow_up(services::follow_up(&config));
     let (voice_tx, voice_task) = match start_voice(&config, &tx) {
         Ok((vtx, task)) => (Some(vtx), Some(task)),
         Err(e) => {
@@ -955,6 +973,8 @@ fn start_voice(
         while let Some(cmd) = vrx.recv().await {
             match cmd {
                 VoiceCmd::Start => handle.start_listening().await,
+                VoiceCmd::ListenFor(wait) => handle.listen_for(wait).await,
+                VoiceCmd::Tune(t) => handle.tune(t).await,
                 VoiceCmd::Stop => handle.stop_listening().await,
                 VoiceCmd::Speak(text, id) => handle.speak(text, id).await,
                 VoiceCmd::StopSpeaking => handle.stop_speaking().await,

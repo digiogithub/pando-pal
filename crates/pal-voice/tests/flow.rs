@@ -123,11 +123,11 @@ async fn stt_flow_partials_end_of_speech_and_final() {
     })
     .await
     .unwrap_or_else(|_| panic!("mic never opened"));
-    // 1 s of speech (50 frames) then 800 ms of silence.
+    // 1 s of speech (50 frames) then 1.4 s of silence.
     for i in 0..50 {
         assert!(audio.push_frame(&speech_frame(i)));
     }
-    for _ in 0..40 {
+    for _ in 0..70 {
         assert!(audio.push_frame(&[0.0; 320]));
     }
     let seen = until(&mut rx, |e| *e == VoiceEvent::EndOfSpeech).await;
@@ -145,6 +145,145 @@ async fn stt_flow_partials_end_of_speech_and_final() {
     until(&mut rx, |e| *e == VoiceEvent::Final("qué hora es".into())).await;
     assert!(!audio.is_capturing());
     assert_eq!(audio.capture_opens(), 1);
+    h.shutdown().await;
+}
+
+fn wake_cfg(heard: &str, final_text: &str) -> VoiceConfig {
+    let mut c = cfg(
+        &["stt", "--transcribe", heard, "--final", final_text],
+        &["tts"],
+    );
+    c.tuning.wake_phrases = vec!["Hola Pando".into(), "Hola Pips".into()];
+    c
+}
+
+fn push(audio: &FakeAudio, speech: usize, silence: usize) {
+    for i in 0..speech {
+        assert!(audio.push_frame(&speech_frame(i)));
+    }
+    for _ in 0..silence {
+        assert!(audio.push_frame(&[0.0; 320]));
+    }
+}
+
+/// Nothing but level events for a while.
+async fn quiet(rx: &mut Receiver<VoiceEvent>) {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    while let Ok(ev) = rx.try_recv() {
+        assert!(
+            matches!(ev, VoiceEvent::MicLevel(_) | VoiceEvent::SpeechLevel(_)),
+            "{ev:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn wake_phrase_with_the_request_in_one_breath() {
+    let (h, mut rx, audio) = start(wake_cfg("Hola Pips, ¿qué", "Hola Pix, ¿qué hora es?"));
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    // 3 s without a pause: checked at 2.5 s, while still speaking.
+    push(&audio, 150, 0);
+    until(&mut rx, |e| *e == VoiceEvent::Wake).await;
+    push(&audio, 10, 70);
+    until(&mut rx, |e| *e == VoiceEvent::EndOfSpeech).await;
+    h.stop_listening().await;
+    until(&mut rx, |e| *e == VoiceEvent::Final("¿qué hora es?".into())).await;
+    // The microphone was never closed, and waits for the next phrase.
+    assert!(audio.is_capturing());
+    assert_eq!(audio.capture_opens(), 1);
+    push(&audio, 40, 20);
+    until(&mut rx, |e| *e == VoiceEvent::Wake).await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn wake_phrase_alone_waits_for_the_request() {
+    let (h, mut rx, audio) = start(wake_cfg("Hola Pips.", "hola pips es mi lema"));
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    push(&audio, 40, 20);
+    until(&mut rx, |e| *e == VoiceEvent::Wake).await;
+    push(&audio, 0, 100); // 2 s thinking: neither an end of speech nor a timeout
+    quiet(&mut rx).await;
+    push(&audio, 40, 70);
+    until(&mut rx, |e| *e == VoiceEvent::EndOfSpeech).await;
+    h.stop_listening().await;
+    // The phrase was not in this audio, so the transcript is left alone.
+    until(&mut rx, |e| {
+        *e == VoiceEvent::Final("hola pips es mi lema".into())
+    })
+    .await;
+    // Phrase again, then nothing: it gives up.
+    push(&audio, 40, 20);
+    until(&mut rx, |e| *e == VoiceEvent::Wake).await;
+    push(&audio, 0, 310);
+    until(&mut rx, |e| *e == VoiceEvent::NoSpeech).await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn other_speech_and_pals_own_voice_do_not_wake() {
+    let (h, mut rx, audio) = start(wake_cfg("Hola a todos", ""));
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    push(&audio, 200, 30);
+    push(&audio, 40, 30);
+    quiet(&mut rx).await;
+    h.shutdown().await;
+
+    let (h, mut rx, audio) = start(wake_cfg("Hola Pips", ""));
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    h.speak("Hola, soy Pips y hablo un buen rato.".into(), 1)
+        .await;
+    until(&mut rx, |e| *e == VoiceEvent::SpeakingStarted(1)).await;
+    push(&audio, 5, 0);
+    push(&audio, 5, 20);
+    quiet(&mut rx).await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn tuning_turns_the_wake_phrase_on_and_off() {
+    let (h, mut rx, audio) = start(cfg(&["stt", "--transcribe", "Hola Pips"], &["tts"]));
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    assert!(!audio.is_capturing(), "off by default: closed microphone");
+    let on = pal_voice::Tuning {
+        wake_phrases: vec!["Hola Pips".into()],
+        ..pal_voice::Tuning::default()
+    };
+    h.tune(on).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    push(&audio, 40, 20);
+    until(&mut rx, |e| *e == VoiceEvent::Wake).await;
+    h.stop_listening().await;
+    until(&mut rx, |e| *e == VoiceEvent::NoSpeech).await;
+    h.tune(pal_voice::Tuning::default()).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!audio.is_capturing());
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn listening_for_an_answer_gives_up_or_hears_it() {
+    let (h, mut rx, audio) = start(cfg(&["stt", "--final", "sí"], &["tts"]));
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    h.listen_for(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    push(&audio, 0, 249);
+    quiet(&mut rx).await;
+    push(&audio, 0, 1);
+    until(&mut rx, |e| *e == VoiceEvent::NoSpeech).await;
+    assert!(!audio.is_capturing());
+    // Stopped by hand before anybody speaks: no transcript either.
+    h.listen_for(Duration::from_secs(5)).await;
+    h.stop_listening().await;
+    until(&mut rx, |e| *e == VoiceEvent::NoSpeech).await;
+
+    h.listen_for(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    push(&audio, 0, 200);
+    push(&audio, 20, 60);
+    until(&mut rx, |e| *e == VoiceEvent::EndOfSpeech).await;
+    h.stop_listening().await;
+    until(&mut rx, |e| *e == VoiceEvent::Final("sí".into())).await;
     h.shutdown().await;
 }
 

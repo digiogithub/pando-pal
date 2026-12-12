@@ -100,12 +100,27 @@ then motion poses that move the body (dragging, falling, surprised jump); otherw
 conversation activity (listening / thinking / speaking / offline / sleeping) replaces the
 resting or perched pose.
 
+### Listening without clicking (2026-12-13)
+
+Turn on "Start with a phrase" in Settings > Voice first.
+
+| # | Action | Expected |
+|---|---|---|
+| W1 | Say "Hola Pips", wait for Pal to listen, ask something | It listens, then answers |
+| W2 | Say "Hola Pando, ¿qué hora es?" in one breath | Answers the time |
+| W3 | Talk normally near the microphone for some minutes | Pal does not react |
+| W4 | Pause about 1 s in the middle of a question | It waits; the question is not cut |
+| W5 | After an answer, reply within 5 s without clicking | It answers the reply |
+| W6 | After an answer, say nothing | It goes idle after 5 s, without a reaction |
+| W7 | After an answer, say "gracias" | It goes idle |
+| W8 | Let Pal say "Hola Pips" through the speakers | It does not wake itself |
+
 ### Known limits (M2)
 
 - `Unsure` matches from the fast memory go to Pando (System One refinement is pending).
 - After a Pando approval/question notice the turn ends; the user answers in Pando, and the
   rest of that reply is not spoken. A new question cancels a run still waiting there.
-- No voice barge-in (click/shortcut only); no wake word (Q7).
+- No voice barge-in (click/shortcut only): the wake phrase is not heard while Pal speaks.
 - Pando's first sentence takes ~6 s on the local instance (asked to claude@pando, agentd #3622).
 
 ## Settings window

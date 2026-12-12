@@ -44,6 +44,27 @@ impl Endpointer {
         self.fired = false;
     }
 
+    /// Same learned noise floor, new utterance, other silence length.
+    #[must_use]
+    pub fn rearmed(&self, silence_after_speech: Duration) -> Self {
+        Self {
+            floor: self.floor,
+            ..Self::new(silence_after_speech)
+        }
+    }
+
+    /// Speech (not just a click) was heard since the last [`reset`](Self::reset).
+    #[must_use]
+    pub fn heard(&self) -> bool {
+        self.speech >= MIN_SPEECH
+    }
+
+    /// The utterance has ended; only a [`reset`](Self::reset) starts another one.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.fired
+    }
+
     /// Classify one frame of 16 kHz audio; true exactly once per utterance, when it ended.
     pub fn frame(&mut self, frame: &[f32]) -> bool {
         if frame.is_empty() {
