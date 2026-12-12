@@ -93,11 +93,27 @@ HDR
 
 # AppImageLauncher (binfmt) hijacks the linuxdeploy tools; cargo-packager zeroes the magic of
 # linuxdeploy itself, we do the same for its appimage plugin (see pando-assistant notes).
-plugin="$HOME/.cache/.cargo-packager/AppImage/linuxdeploy-plugin-appimage.AppImage"
+tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+plugin="$tools/linuxdeploy-plugin-appimage.AppImage"
 if [[ -f "$plugin" ]] && [[ "$(od -An -tx1 -j8 -N3 "$plugin" | tr -d ' ')" == "414902" ]]; then
   dd if=/dev/zero bs=1 count=3 seek=8 conv=notrunc of="$plugin" status=none
 fi
 export APPIMAGELAUNCHER_DISABLE=1
+
+# cargo-packager caches AppRun with mode 0764 and copies it as is; current appimagetool refuses
+# an AppDir whose AppRun is not executable by everyone. Seed the cache ourselves (an existing
+# file is kept by cargo-packager).
+if [[ ",$FORMATS," == *",appimage,"* ]]; then
+  apprun="$tools/AppRun-x86_64"
+  if [[ ! -f "$apprun" ]]; then
+    mkdir -p "$tools"
+    curl -fsSL --retry 3 -o "$apprun.tmp" \
+      https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+    echo "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  $apprun.tmp" | sha256sum -c --quiet
+    mv "$apprun.tmp" "$apprun"
+  fi
+  chmod 755 "$apprun"
+fi
 
 cargo-packager --config packaging/Packager.toml --formats "$FORMATS"
 
