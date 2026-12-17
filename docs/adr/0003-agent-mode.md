@@ -52,10 +52,10 @@ click or a wake phrase, which gives a natural point to decide how much a turn ma
   `explicitApproval: true` with every auto-approve call; dangerous `bash` and every mesnada
   spawn/swarm then reach Pal as `require_explicit_approval` requests (confirm phrase in
   agent turns, denied in chat turns). Limits recorded from `claude@pando`:
-  1. "Chat denies every request" is not "chat executes nothing": commands that start with a
-     read-only word (`ls`, `echo`, `env`, `kill`, `go run` …) skip the prompt, so
-     `echo x; <anything>` runs unless it matches a dangerous pattern; with Pando's full
-     sandbox on, ordinary `bash` is auto-approved too.
+  1. "Chat denies every request" is not "chat executes nothing": one simple command from
+     Pando's read-only list (`ls`, `echo`, `env` …) skips the prompt, and with Pando's full
+     sandbox on, ordinary `bash` is auto-approved too. Chains, pipes, subshells and
+     substitutions (`echo x; y`) ask since Pando commit 6e491832 (same branch, not released).
   2. The dangerous list is short (`rm -rf /`-style, `sudo`, `dd if=`, `mkfs`, `wipefs` …);
      `git push` is not on it. Extend it with `goal.dangerousPatterns` in Pando's config.
   3. Once approved, a sub-agent on a CLI engine is unrestricted.
