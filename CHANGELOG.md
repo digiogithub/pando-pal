@@ -12,6 +12,8 @@ versions follow semantic versioning.
   the Phonon 40m weights are CC BY-NC 4.0 (non-commercial).
 - Voices in `~/.local/share/pando-pal/voices/<name>` win over the models dir, for any
   engine: e.g. Supertonic 3 (`speaker` = 0..9) with a `pando-tts` that supports it.
+- Settings → Voice lists the voices in `~/.local/share/pando-pal/voices/` too, and offers
+  "Voice of the model" for Phonon (names) and Supertonic (0..9).
 
 ### Added
 

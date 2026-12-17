@@ -39,6 +39,8 @@ pub fn colour_label(c: Colour) -> &'static str {
 pub struct Form {
     pub colour: Colour,
     pub voice: String,
+    /// Voice inside a multi-voice model (Phonon name, Supertonic id); empty = default.
+    pub speaker: String,
     pub language: String,
     pub end_of_speech_ms: u64,
     /// How the assistant calls itself.
@@ -97,6 +99,7 @@ impl Form {
         Self {
             colour: c.colour,
             voice: c.voice.voice.clone(),
+            speaker: c.voice.speaker.clone(),
             language: c.voice.language.clone(),
             end_of_speech_ms: c.voice.end_of_speech_ms,
             assistant_name: c.assistant_name.clone(),
@@ -165,6 +168,7 @@ impl Form {
         c.voice.follow_up_secs = self.follow_up_secs.min(pal_config::MAX_FOLLOW_UP_SECS);
         c.colour = self.colour;
         c.voice.voice = voice.to_owned();
+        self.speaker.trim().clone_into(&mut c.voice.speaker);
         c.voice.language = self.language.trim().to_owned();
         c.voice.end_of_speech_ms = self.end_of_speech_ms.clamp(EOS_MIN_MS, EOS_MAX_MS);
         c.pando_serve.folders.clone_from(&self.folders);
@@ -422,22 +426,64 @@ pub fn models_dir(configured: Option<&Path>) -> PathBuf {
         .unwrap_or(ours)
 }
 
-/// TTS voices in `dir`: sub-directories named `piper-*` or `kokoro*`, sorted. `current` is
-/// always included (it may be configured but not downloaded yet).
-pub fn list_voices(dir: &Path, current: &str) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(dir)
+/// Pal's own voices: `~/.local/share/pando-pal/voices/` (Phonon, Supertonic, extra voices).
+pub fn own_voices_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "pando-pal").map(|d| d.data_dir().join("voices"))
+}
+
+fn sub_dirs(dir: &Path) -> impl Iterator<Item = String> {
+    std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().is_dir())
         .filter_map(|e| e.file_name().into_string().ok())
+}
+
+/// TTS voices: every sub-directory of `own` (Pal's voices dir) and the `piper-*` / `kokoro*`
+/// ones of the models dir `dir`, sorted, without repeats. `current` is always included (it may
+/// be configured but not downloaded yet).
+pub fn list_voices(dir: &Path, own: Option<&Path>, current: &str) -> Vec<String> {
+    let mut out: Vec<String> = sub_dirs(dir)
         .filter(|n| n.starts_with("piper-") || n.starts_with("kokoro"))
+        .chain(own.into_iter().flat_map(sub_dirs))
         .collect();
-    if !current.is_empty() && !out.iter().any(|v| v == current) {
+    if !current.is_empty() {
         out.push(current.to_owned());
     }
     out.sort();
+    out.dedup();
     out
+}
+
+/// The voices inside a multi-voice model (`[voice] speaker`): Phonon names (from
+/// `voices/*.safetensors`, plus `default`) or Supertonic ids `0`..`9`. Empty for one-voice
+/// models (Piper) and for Kokoro, whose speaker stays as configured.
+pub fn voice_speakers(voice: &str, models: &Path, own: Option<&Path>) -> Vec<String> {
+    let Some(dir) = own
+        .map(|o| o.join(voice))
+        .into_iter()
+        .chain([models.join(voice)])
+        .find(|d| d.is_dir())
+    else {
+        return Vec::new();
+    };
+    if dir.join("default-voice.safetensors").is_file() {
+        let mut names: Vec<String> = std::fs::read_dir(dir.join("voices"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter_map(|n| n.strip_suffix(".safetensors").map(str::to_owned))
+            .collect();
+        names.sort();
+        names.insert(0, "default".to_owned());
+        return names;
+    }
+    if dir.join("tts.json").is_file() && dir.join("voice.bin").is_file() {
+        return (0..10).map(|i| i.to_string()).collect();
+    }
+    Vec::new()
 }
 
 /// `~/x` → `$HOME/x`; anything else unchanged.
@@ -869,18 +915,49 @@ mod tests {
         }
         std::fs::write(d.path().join("piper-file"), "")?;
         assert_eq!(
-            list_voices(d.path(), "piper-es_ES-davefx-medium"),
+            list_voices(d.path(), None, "piper-es_ES-davefx-medium"),
             vec![
                 "kokoro-v1",
                 "piper-es_ES-davefx-medium",
                 "piper-es_MX-ald-medium"
             ]
         );
-        assert!(list_voices(d.path(), "piper-x").contains(&"piper-x".to_owned()));
+        assert!(list_voices(d.path(), None, "piper-x").contains(&"piper-x".to_owned()));
         assert_eq!(
-            list_voices(&d.path().join("missing"), ""),
+            list_voices(&d.path().join("missing"), None, ""),
             Vec::<String>::new()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn own_voices_and_their_speakers() -> Result<(), Box<dyn std::error::Error>> {
+        let d = tempfile::tempdir()?;
+        let (models, own) = (d.path().join("models"), d.path().join("voices"));
+        std::fs::create_dir_all(models.join("piper-a"))?;
+        let phonon = own.join("phonon-40m-es");
+        std::fs::create_dir_all(phonon.join("voices"))?;
+        std::fs::write(phonon.join("default-voice.safetensors"), "")?;
+        for v in ["Iker", "Alba"] {
+            std::fs::write(phonon.join("voices").join(format!("{v}.safetensors")), "")?;
+        }
+        let st = own.join("supertonic-3");
+        std::fs::create_dir_all(&st)?;
+        std::fs::write(st.join("tts.json"), "{}")?;
+        std::fs::write(st.join("voice.bin"), "")?;
+        assert_eq!(
+            list_voices(&models, Some(&own), "piper-a"),
+            vec!["phonon-40m-es", "piper-a", "supertonic-3"]
+        );
+        assert_eq!(
+            voice_speakers("phonon-40m-es", &models, Some(&own)),
+            vec!["default", "Alba", "Iker"]
+        );
+        assert_eq!(
+            voice_speakers("supertonic-3", &models, Some(&own)).len(),
+            10
+        );
+        assert!(voice_speakers("piper-a", &models, Some(&own)).is_empty());
         Ok(())
     }
 

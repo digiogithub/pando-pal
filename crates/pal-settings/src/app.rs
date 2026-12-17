@@ -95,6 +95,7 @@ pub struct Flags {
 pub enum Message {
     Colour(Colour),
     Voice(usize),
+    Speaker(usize),
     Language(usize),
     EndOfSpeech(f64),
     AssistantName(String),
@@ -162,6 +163,8 @@ pub struct App {
     preview: widget::image::Handle,
     models_dir: PathBuf,
     voices: Vec<String>,
+    /// Voices inside the selected model (`[voice] speaker`).
+    speakers: Vec<String>,
     stt: WorkerInfo,
     tts: WorkerInfo,
     status: Result<Box<State>, String>,
@@ -237,7 +240,9 @@ fn preview_handle(c: Colour) -> widget::image::Handle {
 impl App {
     fn refresh_voices(&mut self) {
         self.models_dir = model::models_dir(self.saved.voice.models_dir.as_deref());
-        self.voices = model::list_voices(&self.models_dir, &self.form.voice);
+        let own = model::own_voices_dir();
+        self.voices = model::list_voices(&self.models_dir, own.as_deref(), &self.form.voice);
+        self.speakers = model::voice_speakers(&self.form.voice, &self.models_dir, own.as_deref());
         self.stt =
             model::locate_worker_env(self.saved.voice.stt_worker.as_deref(), "pando-stt", STT_ENV);
         self.tts =
@@ -375,7 +380,10 @@ impl App {
         if self.voices.is_empty() {
             voices = voices.add(settings::item(
                 "No voices",
-                widget::text::caption("no piper-* / kokoro* directories in the models dir"),
+                widget::text::caption(
+                    "no piper-* / kokoro* directories in the models dir, nothing in \
+                     ~/.local/share/pando-pal/voices",
+                ),
             ));
         }
         for (i, v) in self.voices.iter().enumerate() {
@@ -384,6 +392,18 @@ impl App {
                 selected_voice,
                 Message::Voice,
             ));
+        }
+        if !self.speakers.is_empty() {
+            let selected = self.speakers.iter().position(|s| *s == self.form.speaker);
+            voices = voices.add(
+                settings::item::builder("Voice of the model")
+                    .description("Phonon: a name. Supertonic: 0 to 9.")
+                    .control(widget::dropdown(
+                        self.speakers.clone(),
+                        selected,
+                        Message::Speaker,
+                    )),
+            );
         }
         let selected_lang = LANGUAGES.iter().position(|(c, _)| *c == self.form.language);
         let mut lang = settings::section().title("Language");
@@ -1151,6 +1171,7 @@ impl cosmic::Application for App {
             form,
             models_dir: PathBuf::new(),
             voices: Vec::new(),
+            speakers: Vec::new(),
             stt: WorkerInfo::Missing(String::new()),
             tts: WorkerInfo::Missing(String::new()),
             status: Err("checking the daemon…".to_owned()),
@@ -1217,6 +1238,16 @@ impl cosmic::Application for App {
             Message::Voice(i) => {
                 if let Some(v) = self.voices.get(i) {
                     self.form.voice.clone_from(v);
+                    let own = model::own_voices_dir();
+                    self.speakers = model::voice_speakers(v, &self.models_dir, own.as_deref());
+                    if !self.speakers.is_empty() && !self.speakers.contains(&self.form.speaker) {
+                        self.form.speaker = self.speakers.first().cloned().unwrap_or_default();
+                    }
+                }
+            }
+            Message::Speaker(i) => {
+                if let Some(s) = self.speakers.get(i) {
+                    self.form.speaker.clone_from(s);
                 }
             }
             Message::Language(i) => {
