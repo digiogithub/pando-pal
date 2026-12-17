@@ -106,6 +106,8 @@ pub fn voice_config(cfg: &Config) -> Result<pal_voice::VoiceConfig, String> {
         // An absolute path wins in `tts_model_dir` (`Path::join`).
         vc.voice = dir.display().to_string();
         vc.speech_server = Some(pal_voice::SpeechServer { program, args });
+    } else if let Some(dir) = own_voice_dir(&v.voice) {
+        vc.voice = dir.display().to_string();
     }
     vc.language.clone_from(&v.language);
     vc.speaker_model = crate::speaker::model_path(cfg);
@@ -130,6 +132,18 @@ pub fn phonon_dir(voice: &str, models_dir: &Path) -> Option<PathBuf> {
         .into_iter()
         .chain([models_dir.join(voice)])
         .find(|d| is_phonon(d))
+}
+
+/// A `pando-tts` voice installed by hand in `~/.local/share/pando-pal/voices/` (Supertonic,
+/// extra Piper voices); it wins over the models dir.
+pub fn own_voice_dir(voice: &str) -> Option<PathBuf> {
+    let name = voice.trim();
+    if name.is_empty() || Path::new(name).is_absolute() {
+        return None;
+    }
+    data_dir()
+        .map(|d| d.join("voices").join(name))
+        .filter(|d| d.is_dir())
 }
 
 /// `ptts-openai-server`: config, `$PANDO_PAL_PHONON_SERVER`, next to `pal`, `PATH`, then

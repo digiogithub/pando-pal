@@ -10,6 +10,8 @@ versions follow semantic versioning.
   (`Iker`). Pal starts Phonon's `ptts-openai-server` on a loopback port and speaks through its
   OpenAI-compatible API instead of `pando-tts`. Neither the server nor the weights are shipped:
   the Phonon 40m weights are CC BY-NC 4.0 (non-commercial).
+- Voices in `~/.local/share/pando-pal/voices/<name>` win over the models dir, for any
+  engine: e.g. Supertonic 3 (`speaker` = 0..9) with a `pando-tts` that supports it.
 
 ### Added
 

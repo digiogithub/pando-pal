@@ -143,8 +143,9 @@ pub struct VoiceSettings {
     /// Models directory. `None` = `~/.local/share/pando-pal/models`, falling back (read-only)
     /// to `~/.local/share/pando-assistant/models` when ours does not exist.
     pub models_dir: Option<PathBuf>,
-    /// TTS voice id (a model directory name, e.g. a Piper voice). A Phonon checkpoint
-    /// (`phonon-40m-es`) is looked up first in `~/.local/share/pando-pal/voices/`.
+    /// TTS voice id: a model directory name, looked up first in
+    /// `~/.local/share/pando-pal/voices/`, then in the models dir. Piper, Kokoro and
+    /// Supertonic go to `pando-tts`; a Phonon checkpoint (`phonon-40m-es`) to Phonon's server.
     pub voice: String,
     /// Voice inside a multi-voice model: a Phonon voice name (`Iker`) or a Kokoro speaker.
     /// Empty = the model's default.

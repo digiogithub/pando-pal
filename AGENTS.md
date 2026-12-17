@@ -125,7 +125,9 @@ Rules for AI agents working in this repository.
   on 127.0.0.1, `/health`, streamed `POST /v1/audio/speech` `pcm` 24 kHz, looks like a TTS
   worker to the engine); `services::phonon_dir` / `phonon_server` (`[voice] voice` is a
   checkpoint folder in `~/.local/share/pando-pal/voices/`, `speaker` = voice name,
-  `phonon_server` or `$PANDO_PAL_PHONON_SERVER`). Never bundle the server or the Phonon 40m
+  `phonon_server` or `$PANDO_PAL_PHONON_SERVER`). Any other voice folder in that dir
+  (Supertonic 3: `speaker` = sid 0..9, needs a `pando-tts` with Supertonic) goes to `pando-tts`
+  (`services::own_voice_dir`). Never bundle the server or the Phonon 40m
   weights (CC BY-NC). Fake: `fake-worker speech-server`.
 - `crates/pal-voice/` — voice supervisor: `pando-stt`/`pando-tts` worker processes over
   voice-proto, mic capture/playback (`audio`), energy VAD, fake worker for tests. `wake.rs` =
