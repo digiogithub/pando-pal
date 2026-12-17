@@ -250,7 +250,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -261,7 +261,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -535,8 +535,8 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "0.1.0"
-source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+version = "0.2.0"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=c93e045e3f0b8e40907fe712a826c24a36aaac8c#c93e045e3f0b8e40907fe712a826c24a36aaac8c"
 dependencies = [
  "audioadapter-buffers",
  "cpal",
@@ -1670,8 +1670,8 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "decide"
-version = "0.1.0"
-source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+version = "0.2.0"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=c93e045e3f0b8e40907fe712a826c24a36aaac8c#c93e045e3f0b8e40907fe712a826c24a36aaac8c"
 dependencies = [
  "serde",
  "serde_json",
@@ -1748,7 +1748,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1939,7 +1939,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2476,7 +2476,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -2835,7 +2835,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -3579,7 +3579,7 @@ version = "1.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a1886916523694cd6ea3d175f03a1e5010699a2a4cc13696d83d7bea1d80638"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4050,8 +4050,8 @@ dependencies = [
 
 [[package]]
 name = "models"
-version = "0.1.0"
-source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+version = "0.2.0"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=c93e045e3f0b8e40907fe712a826c24a36aaac8c#c93e045e3f0b8e40907fe712a826c24a36aaac8c"
 dependencies = [
  "bzip2",
  "directories",
@@ -4187,7 +4187,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4792,8 +4792,8 @@ checksum = "6e6eb142958d64335fb0e345c5b9ead2ecd6fc438c307e9d7d3c4fd428dbaf12"
 
 [[package]]
 name = "pando-client"
-version = "0.1.0"
-source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+version = "0.2.0"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=c93e045e3f0b8e40907fe712a826c24a36aaac8c#c93e045e3f0b8e40907fe712a826c24a36aaac8c"
 dependencies = [
  "reqwest",
  "serde",
@@ -5248,7 +5248,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5696,7 +5696,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5709,7 +5709,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5766,7 +5766,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6250,8 +6250,8 @@ dependencies = [
 
 [[package]]
 name = "speech"
-version = "0.1.0"
-source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+version = "0.2.0"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=c93e045e3f0b8e40907fe712a826c24a36aaac8c#c93e045e3f0b8e40907fe712a826c24a36aaac8c"
 
 [[package]]
 name = "spin"
@@ -6463,7 +6463,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7108,8 +7108,8 @@ dependencies = [
 
 [[package]]
 name = "voice-proto"
-version = "0.1.0"
-source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=282797ca40c4bc826d48936c0fdbf1cfe1a542f9#282797ca40c4bc826d48936c0fdbf1cfe1a542f9"
+version = "0.2.0"
+source = "git+https://github.com/digiogithub/pando-desktop-assistant.git?rev=c93e045e3f0b8e40907fe712a826c24a36aaac8c#c93e045e3f0b8e40907fe712a826c24a36aaac8c"
 dependencies = [
  "postcard",
  "serde",
@@ -7576,7 +7576,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

@@ -26,12 +26,12 @@ tempfile = "3"
 
 # pando-assistant crates (ADR 0001): git dependency pinned to one rev. Bump all together.
 # The workers pando-stt / pando-tts are never dependencies of pal (ADR 0007 there).
-voice-proto = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
-speech = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
-models = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9", default-features = false }
-pando-client = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9", default-features = false }
-decide = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
-audio = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "282797ca40c4bc826d48936c0fdbf1cfe1a542f9" }
+voice-proto = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "c93e045e3f0b8e40907fe712a826c24a36aaac8c" }
+speech = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "c93e045e3f0b8e40907fe712a826c24a36aaac8c" }
+models = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "c93e045e3f0b8e40907fe712a826c24a36aaac8c", default-features = false }
+pando-client = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "c93e045e3f0b8e40907fe712a826c24a36aaac8c", default-features = false }
+decide = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "c93e045e3f0b8e40907fe712a826c24a36aaac8c" }
+audio = { git = "https://github.com/digiogithub/pando-desktop-assistant.git", rev = "c93e045e3f0b8e40907fe712a826c24a36aaac8c" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -387,6 +387,26 @@ fn with_speaker(mut c: VoiceConfig, voiceprint: Option<Vec<f32>>) -> VoiceConfig
     c
 }
 
+/// Waits for both `Ready` and `Speaker(Ok)`, in either order (the speaker model answers
+/// after STT is ready, so TTS may become ready before or after it).
+async fn ready_with_speaker(rx: &mut Receiver<VoiceEvent>) {
+    let (mut ready, mut speaker) = (false, false);
+    let res = tokio::time::timeout(WAIT, async {
+        while let Some(ev) = rx.recv().await {
+            ready |= ev == VoiceEvent::Ready;
+            speaker |= ev == VoiceEvent::Speaker(Ok(()));
+            if ready && speaker {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(
+        res.is_ok() && ready && speaker,
+        "ready {ready}, speaker {speaker}"
+    );
+}
+
 #[tokio::test]
 async fn a_v2_worker_keeps_working_without_speaker_checks() {
     let c = with_speaker(cfg(&["stt", "--only-v2"], &["tts"]), None);
@@ -405,8 +425,7 @@ async fn only_the_enrolled_voice_wakes_pal() {
     // Same voice: wakes.
     let c = with_speaker(wake_cfg("Hola Pips.", "hola"), Some(vec![1.0, 0.0]));
     let (h, mut rx, audio) = start(c);
-    until(&mut rx, |e| *e == VoiceEvent::Speaker(Ok(()))).await;
-    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    ready_with_speaker(&mut rx).await;
     push(&audio, 40, 20);
     until(&mut rx, |e| *e == VoiceEvent::Wake).await;
     h.shutdown().await;
@@ -414,8 +433,7 @@ async fn only_the_enrolled_voice_wakes_pal() {
     // Another voice (orthogonal vector): reported, never wakes.
     let c = with_speaker(wake_cfg("Hola Pips.", "hola"), Some(vec![0.0, 1.0]));
     let (h, mut rx, audio) = start(c);
-    until(&mut rx, |e| *e == VoiceEvent::Speaker(Ok(()))).await;
-    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    ready_with_speaker(&mut rx).await;
     push(&audio, 40, 20);
     let seen = until(&mut rx, |e| matches!(e, VoiceEvent::NotRecognised { .. })).await;
     assert!(
