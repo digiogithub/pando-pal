@@ -23,6 +23,10 @@ versions follow semantic versioning.
   browsers, PDF viewers by default). No wake phrase needed for these commands; answers are
   not spoken while it is on. Keys go through COSMIC's virtual keyboard; nothing to install.
 
+- **Dangerous commands keep prompting in agent turns**: Pal turns Pando's auto-approve on
+  with `explicitApproval`, so commands Pando flags as dangerous and sub-agent launches
+  still come to Pal, which asks for the confirm phrase. A Pando that does not report
+  `explicitApproval` gets no auto-approve: Pal answers each request itself.
 - **Confirmation challenge**: Pal asks for the confirm phrase plus a random word
   ("confirmo naranja"), so a recording or a video of the user cannot confirm an action
   (`[agent] challenge`, on by default; switch in Settings → Agent).

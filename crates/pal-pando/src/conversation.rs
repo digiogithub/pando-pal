@@ -12,6 +12,7 @@ use pando_client::{
     ChatEvent, ConnectionOptions, ConnectionService, ConnectionState, Discovery, PandoClient,
     SseStream,
 };
+use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 
 use crate::prompt::{Ask, build_prompt};
@@ -256,6 +257,33 @@ struct Inner {
     state: Mutex<State>,
 }
 
+/// Pando's answer to `POST /sessions/{id}/auto-approve`.
+#[derive(Debug, Deserialize)]
+struct AutoApprove {
+    #[serde(default)]
+    enabled: bool,
+    /// Absent on a Pando that does not support it.
+    #[serde(default, rename = "explicitApproval")]
+    explicit_approval: Option<bool>,
+}
+
+/// Switches a session's auto-approve. Turning it on also asks Pando to keep requests
+/// flagged `require_explicit_approval` (dangerous commands, sub-agents) prompting.
+async fn post_auto_approve(
+    client: &PandoClient,
+    sid: &str,
+    enabled: bool,
+) -> pando_client::Result<AutoApprove> {
+    let body = if enabled {
+        serde_json::json!({ "enabled": true, "explicitApproval": true })
+    } else {
+        serde_json::json!({ "enabled": false })
+    };
+    client
+        .post_json(&format!("/api/v1/sessions/{sid}/auto-approve"), &body)
+        .await
+}
+
 impl Inner {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -289,23 +317,44 @@ impl Inner {
         if self.state().auto_approve.as_ref() == Some(&(sid.to_owned(), enabled)) {
             return true;
         }
-        let ok = match tokio::time::timeout(CONTROL_TIMEOUT, client.set_auto_approve(sid, enabled))
-            .await
-        {
-            Ok(Ok(v)) if v == enabled => true,
-            Ok(Ok(v)) => {
-                tracing::warn!(enabled, got = v, "pando auto-approve not changed");
-                false
-            }
-            Ok(Err(e)) => {
-                tracing::warn!(error = %e, enabled, "pando auto-approve call failed");
-                false
-            }
-            Err(_) => {
-                tracing::warn!(enabled, "pando auto-approve call timed out");
-                false
-            }
-        };
+        let ok =
+            match tokio::time::timeout(CONTROL_TIMEOUT, post_auto_approve(client, sid, enabled))
+                .await
+            {
+                Ok(Ok(AutoApprove { enabled: v, .. })) if v != enabled => {
+                    tracing::warn!(enabled, got = v, "pando auto-approve not changed");
+                    false
+                }
+                Ok(Ok(AutoApprove {
+                    explicit_approval: Some(true),
+                    ..
+                })) => true,
+                Ok(Ok(_)) if !enabled => true,
+                Ok(Ok(AutoApprove {
+                    explicit_approval, ..
+                })) => {
+                    // An older Pando ignores explicitApproval: auto-approve would let dangerous
+                    // commands through. Turn it off again; Pal then answers each request itself
+                    // (explicit ones need the confirm phrase).
+                    tracing::warn!(
+                        ?explicit_approval,
+                        "pando cannot keep dangerous commands out of auto-approve; \
+                     Pal answers each request instead"
+                    );
+                    if let Err(e) = post_auto_approve(client, sid, false).await {
+                        tracing::warn!(error = %e, "could not turn pando auto-approve off again");
+                    }
+                    false
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!(error = %e, enabled, "pando auto-approve call failed");
+                    false
+                }
+                Err(_) => {
+                    tracing::warn!(enabled, "pando auto-approve call timed out");
+                    false
+                }
+            };
         self.state().auto_approve = ok.then(|| (sid.to_owned(), enabled));
         tracing::info!(session = sid, enabled, ok, "pando auto-approve");
         ok

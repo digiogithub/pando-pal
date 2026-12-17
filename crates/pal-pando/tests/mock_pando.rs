@@ -29,6 +29,10 @@ struct Mock {
     new_session: String,
     /// `POST /sessions/{id}/auto-approve` calls: `(session, enabled)`.
     auto_approve: Vec<(String, bool)>,
+    /// The `explicitApproval` field of each of those calls.
+    explicit_requested: Vec<Option<bool>>,
+    /// A Pando without `explicitApproval` (it ignores the field and never reports it).
+    old_pando: bool,
     /// `POST /permissions/respond` bodies.
     responses: Vec<Value>,
     /// Permission requests `GET /sessions/{id}/pending` reports.
@@ -140,8 +144,18 @@ async fn set_auto_approve(
         .get("enabled")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    lock(&s).auto_approve.push((id.clone(), enabled));
-    axum::Json(json!({"sessionId": id, "enabled": enabled}))
+    let explicit = body.0.get("explicitApproval").and_then(Value::as_bool);
+    let mut m = lock(&s);
+    m.auto_approve.push((id.clone(), enabled));
+    m.explicit_requested.push(explicit);
+    if m.old_pando {
+        return axum::Json(json!({"sessionId": id, "enabled": enabled}));
+    }
+    axum::Json(json!({
+        "sessionId": id,
+        "enabled": enabled,
+        "explicitApproval": explicit.unwrap_or(false),
+    }))
 }
 
 async fn permission_respond(State(s): State<Shared>, body: axum::Json<Value>) -> axum::Json<Value> {
@@ -633,10 +647,33 @@ async fn agent_turns_switch_auto_approve_around_the_run() {
             (s.clone(), false),
         ]
     );
+    assert_eq!(
+        m.explicit_requested,
+        vec![Some(true), None, Some(true), None],
+        "turning auto-approve on keeps dangerous commands prompting"
+    );
     assert!(
         build_prompt(&Ask::new("x")).len()
             < m.chat_bodies[0]["prompt"].as_str().map_or(0, str::len)
     );
+}
+
+#[tokio::test]
+async fn old_pando_without_explicit_approval_keeps_auto_approve_off() {
+    let server = serve(Some(deltas(&["Hecho."]))).await;
+    lock(&server.state).old_pando = true;
+    let dir = tmp();
+    let conv = Conversation::connect(config(&server, &dir))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut ask = Ask::new("borra build");
+    ask.agent = true;
+    collect(conv.ask(ask).await.unwrap_or_else(|e| panic!("{e}"))).await;
+    let m = lock(&server.state);
+    let s = "sess-new-1".to_owned();
+    // On (refused: no explicitApproval in the answer), straight off again, off at the end.
+    assert_eq!(m.auto_approve[..2], [(s.clone(), true), (s.clone(), false)]);
+    assert_eq!(m.auto_approve.last(), Some(&(s, false)));
 }
 
 #[tokio::test]
