@@ -21,7 +21,12 @@ Rules for AI agents working in this repository.
   edit that repo (ask `claude@pando-assistant`). Workers `pando-stt`/`pando-tts` stay separate
   processes and are never linked into `pal` (licences).
 - Settings window: libcosmic, separate process. Licence MIT.
-- Local actions: built-ins, app launch, canned prompts. Never shell commands.
+- Local actions: built-ins, app launch, canned prompts. Never shell commands. Exception
+  (ADR 0003, 2026-12-17): in presentation mode Pal may send a closed list of named keys to
+  the focused window; never text, never keys chosen by a model or read as free strings.
+- Agent mode (ADR 0003, `docs/m3-design.md`): `agent` turns turn on Pando's session
+  auto-approve for Pal's session and off when the turn ends; `chat` turns deny every
+  permission request. Off by default; voice-started agent turns need the speaker check.
 - Packaging (docs/adr/0002-packaging.md): `.deb` + AppImage only. Never bundle
   `pando-stt` / `pando-tts` or models; the `.deb` recommends `pando-assistant (>= 0.1.0)`.
   Debian package name `pando-pal`. Autostart is per-user opt-in (`pal autostart`), never
@@ -114,6 +119,7 @@ Rules for AI agents working in this repository.
   `CHANGELOG.md` (update it with every user-visible change).
 - `docs/spikes/` — spike reports (S3 = reuse/build of pando-assistant crates).
 - `docs/m1-design.md` (M1 contracts), `docs/m2-design.md` (voice/Pando/memory contracts),
+  `docs/m3-design.md` (agent mode, speaker check, presentation mode),
   `docs/m1-checklist.md` (manual checklist: M1 visuals + "Voice (M2)").
 
 ## CI and releases
