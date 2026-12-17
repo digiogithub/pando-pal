@@ -4613,7 +4613,7 @@ dependencies = [
 
 [[package]]
 name = "pal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "audio",
@@ -4648,14 +4648,14 @@ dependencies = [
 
 [[package]]
 name = "pal-character"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "tiny-skia 0.11.4",
 ]
 
 [[package]]
 name = "pal-config"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "serde",
@@ -4667,7 +4667,7 @@ dependencies = [
 
 [[package]]
 name = "pal-ipc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4676,7 +4676,7 @@ dependencies = [
 
 [[package]]
 name = "pal-memory"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -4688,7 +4688,7 @@ dependencies = [
 
 [[package]]
 name = "pal-overlay"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "smithay-client-toolkit",
  "thiserror 2.0.21",
@@ -4701,7 +4701,7 @@ dependencies = [
 
 [[package]]
 name = "pal-pando"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "futures-util",
@@ -4717,7 +4717,7 @@ dependencies = [
 
 [[package]]
 name = "pal-settings"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "directories",
  "libcosmic",
@@ -4736,7 +4736,7 @@ dependencies = [
 
 [[package]]
 name = "pal-tracker"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "cosmic-protocols 0.2.0 (git+https://github.com/pop-os/cosmic-protocols?rev=7410f60f26c711ee4b69e42453cb913fbfeb1922)",
  "tracing",
@@ -4746,7 +4746,7 @@ dependencies = [
 
 [[package]]
 name = "pal-voice"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "audio",

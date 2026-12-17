@@ -30,7 +30,7 @@ AppImage from [Releases](https://github.com/digiogithub/pando-pal/releases) and 
 **.deb (Debian/Ubuntu/Pop!_OS):**
 
 ```sh
-sudo apt install ./pando-pal_0.2.0_amd64.deb   # also pulls the recommended pando-assistant if apt can find it
+sudo apt install ./pando-pal_0.3.0_amd64.deb   # also pulls the recommended pando-assistant if apt can find it
 ```
 
 It installs `pal` and `pal-settings` in `/usr/bin`, menu entries "Pando Pal" (starts the
@@ -43,10 +43,10 @@ character, with voice off.
 **AppImage:**
 
 ```sh
-chmod +x pando-pal_0.2.0_x86_64.AppImage
-./pando-pal_0.2.0_x86_64.AppImage                 # starts the companion (pal daemon)
-./pando-pal_0.2.0_x86_64.AppImage status          # any other pal command works the same way
-./pando-pal_0.2.0_x86_64.AppImage autostart enable
+chmod +x pando-pal_0.3.0_x86_64.AppImage
+./pando-pal_0.3.0_x86_64.AppImage                 # starts the companion (pal daemon)
+./pando-pal_0.3.0_x86_64.AppImage status          # any other pal command works the same way
+./pando-pal_0.3.0_x86_64.AppImage autostart enable
 ```
 
 It needs FUSE 2 (`libfuse2`); without it run it with `APPIMAGE_EXTRACT_AND_RUN=1`. Voice

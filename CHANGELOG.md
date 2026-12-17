@@ -5,6 +5,8 @@ versions follow semantic versioning.
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-17
+
 ### Added
 
 - **Agent mode** (`[agent]`, off by default; ADR 0003). With `enabled = true`, a click on
