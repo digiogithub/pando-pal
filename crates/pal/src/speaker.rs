@@ -128,6 +128,27 @@ fn pick_model(ours: Option<PathBuf>, models: PathBuf) -> Option<PathBuf> {
     }
 }
 
+/// Where `pal speaker download` puts the model (the first place [`model_path`] looks).
+pub fn download_path() -> Option<PathBuf> {
+    crate::services::data_dir().map(|d| d.join("speaker").join(MODEL_FILE))
+}
+
+/// Downloads the speaker model from pando-assistant's manifest (pinned URL, size and
+/// SHA-256 checked, resumable). Blocking: run it off the director.
+pub fn download(dest: &Path) -> Result<(), String> {
+    let manifest = models::Manifest::embedded().map_err(|e| e.to_string())?;
+    let entry = manifest.get(MODEL_ID).map_err(|e| e.to_string())?;
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    models::download::download(
+        entry,
+        dest,
+        &models::download::HttpTransport::new(),
+        &cancel,
+        &mut |_| {},
+    )
+    .map_err(|e| e.to_string())
+}
+
 /// The gate for the voice engine. With `[speaker] check` on and no profile the gate has an
 /// empty voiceprint: every wake phrase and command is refused (fail closed).
 pub fn gate(cfg: &Config, profile: Option<&Profile>) -> Option<pal_voice::SpeakerGate> {

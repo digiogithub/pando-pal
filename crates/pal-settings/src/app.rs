@@ -762,7 +762,7 @@ impl App {
         op: &'static str,
         r: Result<SpeakerReport, String>,
     ) -> Task<Message> {
-        if op == "sample" || op == "test" {
+        if op == "sample" || op == "test" || op == "download" {
             self.speaker_busy = false;
         }
         match r {
@@ -799,6 +799,11 @@ impl App {
                         Task::none()
                     }
                     ("save" | "forget", _) => Self::refresh_status(),
+                    // The model loads in about a second after the download.
+                    ("download", _) => cosmic::task::future(async {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        Message::SpeakerOp("status")
+                    }),
                     _ => Task::none(),
                 }
             }
@@ -831,6 +836,19 @@ impl App {
         let ready = report.is_some_and(|r| r.ready);
         let busy = self.speaker_busy;
         let on = |enabled: bool, m: Message| enabled.then_some(m);
+        if report.is_some_and(|r| !r.ready && r.why.contains("not found")) {
+            profile = profile.add(
+                settings::item::builder("The speaker model is not installed")
+                    .description(
+                        "CAM++ (3D-Speaker, Apache-2.0), 28 MB from GitHub, checked against its \
+                         SHA-256. It stays in ~/.local/share/pando-pal/speaker/.",
+                    )
+                    .control(
+                        widget::button::suggested(if busy { "Downloading…" } else { "Download" })
+                            .on_press_maybe(on(!busy, Message::SpeakerOp("download"))),
+                    ),
+            );
+        }
         profile = profile.add(settings::item_row(vec![
             widget::button::suggested(if has_profile {
                 "Record again"
@@ -1285,6 +1303,10 @@ impl cosmic::Application for App {
                 if op == "sample" || op == "test" {
                     self.speaker_busy = true;
                     self.speaker_note = "Listening…".into();
+                }
+                if op == "download" {
+                    self.speaker_busy = true;
+                    self.speaker_note = "Downloading the speaker model (28 MB)…".into();
                 }
                 return speaker_op(op);
             }

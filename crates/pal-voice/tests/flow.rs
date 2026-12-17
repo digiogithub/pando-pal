@@ -500,3 +500,21 @@ fn voiceprint_is_the_normalised_mean() {
     assert_eq!(similarity(&[1.0, 0.0], &[0.6, 0.8]), Some(0.6));
     assert_eq!(similarity(&[1.0], &[0.6, 0.8]), None);
 }
+
+#[tokio::test]
+async fn a_model_downloaded_later_is_loaded_on_reload() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let model = dir.path().join("campplus.onnx");
+    let mut c = cfg(&["stt"], &["tts"]);
+    c.speaker_model = Some(model.clone());
+    let (h, mut rx, _a) = start(c);
+    let seen = until(&mut rx, |e| matches!(e, VoiceEvent::Speaker(_))).await;
+    assert!(
+        matches!(seen.last(), Some(VoiceEvent::Speaker(Err(why))) if why.contains("not found")),
+        "{seen:?}"
+    );
+    std::fs::write(&model, b"x").unwrap_or_else(|e| panic!("{e}"));
+    h.reload_speaker().await;
+    until(&mut rx, |e| *e == VoiceEvent::Speaker(Ok(()))).await;
+    h.shutdown().await;
+}

@@ -110,7 +110,9 @@ Rules for AI agents working in this repository.
   sending. `pal presentation [on|off]`. Never press keys from an agent shell on José's
   session.
 - Voice profile: `crates/pal/src/speaker.rs` (profile file, model lookup, gate, status label);
-  daemon IPC `speaker` ops; `pal speaker status|enroll|test|forget`; settings page "Voice
+  daemon IPC `speaker` ops; `pal speaker status|download|enroll|test|forget` (download uses
+  pando-assistant's `models` crate with its `http` feature: manifest id `campplus-sv-zh-en`,
+  pinned URL and SHA-256); settings page "Voice
   profile". `pal-voice`: v3 handshake with v2 fallback (`worker.rs`), `SpeakerGate`,
   `VoiceHandle::sample`, `VoiceEvent::Speaker` / `NotRecognised`. Fail closed: with
   `[speaker] check` and no model or profile, wake phrases and commands are ignored. Never

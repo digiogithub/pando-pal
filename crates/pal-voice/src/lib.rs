@@ -247,6 +247,8 @@ pub(crate) enum Cmd {
     StopSpeaking,
     /// Record one utterance and answer with its speaker embedding (enrolment, test).
     Sample(oneshot::Sender<Result<Vec<f32>, String>>),
+    /// Load the speaker model again (it was just downloaded).
+    ReloadSpeaker,
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -299,6 +301,12 @@ impl VoiceHandle {
             .send(Cmd::Sample(tx))
             .map_err(|_| "voice engine stopped".to_owned())?;
         rx.await.map_err(|_| "voice engine stopped".to_owned())?
+    }
+
+    /// Loads the speaker model into `pando-stt` again (after it was downloaded); the result
+    /// arrives as [`VoiceEvent::Speaker`].
+    pub async fn reload_speaker(&self) {
+        let _ = self.tx.send(Cmd::ReloadSpeaker);
     }
 
     /// Stop the engine and the workers, and wait until the worker processes are gone.

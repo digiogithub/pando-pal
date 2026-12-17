@@ -163,6 +163,8 @@ struct Engine {
     speaker_loading: bool,
     /// Why speaker checks are unavailable.
     speaker_why: String,
+    /// Protocol version of the current `pando-stt` (0 = not ready).
+    stt_version: u16,
     sample: Option<Sampling>,
     next_id: u64,
     audio_tx: mpsc::UnboundedSender<Audio>,
@@ -226,6 +228,7 @@ pub(crate) fn start(
         speaker_ready: false,
         speaker_loading: false,
         speaker_why: "speech recognition is not ready".into(),
+        stt_version: 0,
         sample: None,
         next_id: 1,
         audio_tx,
@@ -275,6 +278,11 @@ impl Engine {
                     Some(Cmd::Speak { text, utterance }) => self.speak(&text, utterance),
                     Some(Cmd::StopSpeaking) => self.stop_speaking().await,
                     Some(Cmd::Sample(reply)) => self.start_sample(reply),
+                    Some(Cmd::ReloadSpeaker) => {
+                        if self.stt_ready && !self.speaker_loading {
+                            self.load_speaker(self.stt_version).await;
+                        }
+                    }
                 },
                 Some(n) = news.recv() => self.on_news(n).await,
                 Some(a) = audio.recv() => self.on_audio(a).await,
@@ -388,6 +396,7 @@ impl Engine {
 
     /// Loads the speaker model once `pando-stt` is ready, when it speaks v3.
     async fn load_speaker(&mut self, version: u16) {
+        self.stt_version = version;
         self.speaker_ready = false;
         let why = match self.cfg.speaker_model.as_ref() {
             None => Some("no speaker model configured".to_owned()),

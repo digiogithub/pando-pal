@@ -86,8 +86,8 @@ pub enum Command {
     /// Voice profile (speaker check). `op`: `status`; `sample` (record one sentence from the
     /// microphone for the enrolment; answered when it is recorded); `save` (the recorded
     /// samples become the profile); `discard` (drop them); `test` (record one sentence and
-    /// report its score against the profile); `forget` (delete the profile). Answered in
-    /// `text`.
+    /// report its score against the profile); `forget` (delete the profile); `download`
+    /// (fetch the speaker model, 28 MB, SHA-256 checked, then load it). Answered in `text`.
     Speaker {
         op: String,
     },

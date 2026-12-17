@@ -12,6 +12,8 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 const TURN_TIMEOUT: Duration = Duration::from_secs(240);
 /// A voice sample: up to 8 s waiting for speech, 10 s of speech, the embedding.
 const SAMPLE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The speaker model download (28 MB).
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Client failures, each with its own exit code.
 #[derive(Debug, thiserror::Error)]
@@ -59,6 +61,7 @@ pub fn send(cmd: Command) -> Result<Response, ClientError> {
     let read_timeout = match &cmd {
         Command::Ask { .. } | Command::Say { .. } => TURN_TIMEOUT,
         Command::Speaker { op } if op == "sample" || op == "test" => SAMPLE_TIMEOUT,
+        Command::Speaker { op } if op == "download" => DOWNLOAD_TIMEOUT,
         _ => TIMEOUT,
     };
     stream.set_read_timeout(Some(read_timeout))?;

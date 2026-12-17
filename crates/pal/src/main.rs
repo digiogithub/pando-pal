@@ -162,6 +162,8 @@ enum FolderOp {
 enum SpeakerOp {
     /// Profile, model and check state. The default.
     Status,
+    /// Download the speaker model (28 MB, checked) into ~/.local/share/pando-pal/speaker/.
+    Download,
     /// Record the profile: read 6 sentences aloud, one per Enter.
     Enroll,
     /// Say one sentence and see whether Pal recognises your voice.
@@ -310,10 +312,17 @@ fn speaker_cli(op: SpeakerOp) -> ExitCode {
                     println!("  pending    {} samples not saved", r.pending);
                 }
             }
+            SpeakerOp::Download => {
+                println!("Downloading the speaker model (28 MB)…");
+                print_speaker(&speaker_op("download")?);
+            }
             SpeakerOp::Enroll => {
                 let r = speaker_op("discard")?;
                 if !r.ready {
                     eprintln!("pal: speaker check unavailable: {}", r.why);
+                    if r.why.contains("not found") {
+                        eprintln!("pal: run `pal speaker download` first");
+                    }
                     return Err(ExitCode::from(5));
                 }
                 println!(

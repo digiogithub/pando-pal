@@ -11,8 +11,10 @@ versions follow semantic versioning.
   `pal speaker enroll` (6 sentences); with `[speaker] check = true` the wake phrase and the
   presentation commands count only in the enrolled voice (fail closed when the model or the
   profile is missing). `pal speaker status|test|forget`. Needs a `pando-stt` that speaks
-  voice protocol v3 and the CAM++ model in `~/.local/share/pando-pal/speaker/`; an older
-  `pando-stt` keeps working without it.
+  voice protocol v3 (pando-assistant >= 0.2.0) and the CAM++ speaker model, which Pal
+  downloads itself (Settings → Voice profile → Download, or `pal speaker download`: 28 MB,
+  SHA-256 checked, into `~/.local/share/pando-pal/speaker/`). An older `pando-stt` keeps
+  working without the check.
 
 ## [0.3.0] — 2026-12-17
 

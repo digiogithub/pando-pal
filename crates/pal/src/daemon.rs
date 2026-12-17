@@ -57,6 +57,11 @@ enum Input {
     Ipc(Command, oneshot::Sender<Response>),
     Tray(TrayEvent),
     Voice(VoiceEvent),
+    /// `pal speaker download` finished.
+    Downloaded {
+        result: Result<(), String>,
+        reply: oneshot::Sender<Response>,
+    },
     /// A voice sample for `pal speaker sample|test` (`test`: compare only).
     Sampled {
         test: bool,
@@ -92,6 +97,7 @@ enum VoiceCmd {
     Speak(String, u64),
     StopSpeaking,
     Sample(oneshot::Sender<Result<Vec<f32>, String>>),
+    ReloadSpeaker,
 }
 
 /// Commands for the Pando task (executed in order).
@@ -301,6 +307,34 @@ impl Core {
                     }
                 }
             }
+            "download" => {
+                let Some(dest) = crate::speaker::download_path() else {
+                    let _ = reply.send(Response::err("no data directory"));
+                    return;
+                };
+                if dest.is_file() {
+                    self.voice(VoiceCmd::ReloadSpeaker);
+                    let _ =
+                        reply.send(self.speaker_response(
+                            "The speaker model is already downloaded.".into(),
+                            None,
+                        ));
+                    return;
+                }
+                let Some(inputs) = self.inputs.clone() else {
+                    let _ = reply.send(Response::err("daemon not ready"));
+                    return;
+                };
+                info!(dest = %dest.display(), "downloading the speaker model");
+                tokio::spawn(async move {
+                    let result =
+                        tokio::task::spawn_blocking(move || crate::speaker::download(&dest))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                    let _ = inputs.send(Input::Downloaded { result, reply });
+                });
+                return;
+            }
             "discard" => {
                 self.enrol.clear();
                 self.speaker_response("Samples discarded.".into(), None)
@@ -325,8 +359,24 @@ impl Core {
                 Err(e) => Response::err(e),
             },
             other => Response::err(format!(
-                "unknown speaker operation {other:?} (status, sample, save, discard, test, forget)"
+                "unknown speaker operation {other:?} (status, download, sample, save, discard, test, forget)"
             )),
+        };
+        let _ = reply.send(resp);
+    }
+
+    fn on_downloaded(&mut self, result: Result<(), String>, reply: oneshot::Sender<Response>) {
+        let resp = match result {
+            Ok(()) => {
+                info!("speaker model downloaded");
+                self.speaker_model = "speaker model loading".into();
+                self.voice(VoiceCmd::ReloadSpeaker);
+                self.speaker_response("Speaker model downloaded.".into(), None)
+            }
+            Err(e) => {
+                warn!("speaker model download: {e}");
+                Response::err(format!("download failed: {e}"))
+            }
         };
         let _ = reply.send(resp);
     }
@@ -1271,6 +1321,7 @@ fn start_voice(
                 VoiceCmd::Stop => handle.stop_listening().await,
                 VoiceCmd::Speak(text, id) => handle.speak(text, id).await,
                 VoiceCmd::StopSpeaking => handle.stop_speaking().await,
+                VoiceCmd::ReloadSpeaker => handle.reload_speaker().await,
                 VoiceCmd::Sample(tx) => {
                     // Its own task: a sample lasts seconds and must not hold other commands.
                     let h = handle.clone();
@@ -1684,6 +1735,7 @@ async fn director_loop(
                     Input::Ipc(cmd, reply) => core.submit(cmd, reply),
                     Input::Voice(ev) => core.on_voice(ev),
                     Input::Sampled { test, result, reply } => core.on_sampled(test, result, reply),
+                    Input::Downloaded { result, reply } => core.on_downloaded(result, reply),
                     Input::Reply { turn, ev } => core.converse(Event::Reply { turn, ev }),
                     Input::AskFailed { turn, offline, error } => {
                         core.converse(Event::AskFailed { turn, offline, error });

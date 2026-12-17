@@ -193,5 +193,8 @@ Settings → Agent to accept the bare phrase.
   in `$XDG_DATA_HOME/pando-pal/speaker.json` (0600). Model lookup: `[speaker] model`, then
   `$XDG_DATA_HOME/pando-pal/speaker/campplus_sv_zh_en_16k.onnx`, then
   `<models>/campplus-sv-zh-en/`.
+- Model: pando-assistant's app and `.deb` do not ship or download it (kind `speaker` is
+  skipped on first run), so Pal downloads it (`speaker` op `download`, `models::download`
+  with the embedded manifest) and asks the engine to load it again (`VoiceHandle::reload_speaker`).
 - Not covered yet: follow-up replies and the confirm phrase are not speaker-checked (the
   random challenge word covers recordings); a click never is.

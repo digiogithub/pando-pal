@@ -41,7 +41,8 @@ tracing-subscriber.workspace = true
 # pando-assistant crates (S3 reuse spike); see docs/spikes/S3-reuse-build.md.
 voice-proto.workspace = true
 speech.workspace = true
-models.workspace = true
+# `http`: verified download of the speaker model (`pal speaker download`).
+models = { workspace = true, features = ["http"] }
 pando-client.workspace = true
 decide.workspace = true
 audio.workspace = true
