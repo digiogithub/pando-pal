@@ -42,10 +42,11 @@ click or a wake phrase, which gives a natural point to decide how much a turn ma
 - Pal has no per-tool policy; the safety floor is Pando's (dangerous patterns, banned
   commands, sandbox) plus the prompt block, the audit log and "para"/click to cancel.
 - Pando gap, requested from its owner: with session auto-approve, dangerous commands are
-  auto-approved unless the session is marked explicit-approval, which has no API today.
-  Agent mode must not be turned on by default until that lands.
-- Sub-agent sessions and runs resumed after a delegation do not inherit the auto-approve;
-  requested from Pando.
+  auto-approved unless the session is marked explicit-approval; the API for it is on a Pando
+  branch (below). Agent mode must not be turned on by default until a released Pando has
+  it and Pal sends it.
+- Runs resumed after a delegation use Pal's session and ask again once the agent turn has
+  ended (Pando keeps that as the safe default).
 - The speaker check is a filter, not authentication: recordings of the user pass.
 - Pando side (branch `feat/session-explicit-approval`, 2026-12-17, not released): Pal sends
   `explicitApproval: true` with every auto-approve call; dangerous `bash` and every mesnada
