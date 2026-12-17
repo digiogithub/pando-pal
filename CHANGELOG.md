@@ -5,6 +5,15 @@ versions follow semantic versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Voice profile** (speaker check): record it in Settings → Voice profile or with
+  `pal speaker enroll` (6 sentences); with `[speaker] check = true` the wake phrase and the
+  presentation commands count only in the enrolled voice (fail closed when the model or the
+  profile is missing). `pal speaker status|test|forget`. Needs a `pando-stt` that speaks
+  voice protocol v3 and the CAM++ model in `~/.local/share/pando-pal/speaker/`; an older
+  `pando-stt` keeps working without it.
+
 ## [0.3.0] — 2026-12-17
 
 ### Added
@@ -25,12 +34,6 @@ versions follow semantic versioning.
   browsers, PDF viewers by default). No wake phrase needed for these commands; answers are
   not spoken while it is on. Keys go through COSMIC's virtual keyboard; nothing to install.
 
-- **Voice profile** (speaker check): record it in Settings → Voice profile or with
-  `pal speaker enroll` (6 sentences); with `[speaker] check = true` the wake phrase and the
-  presentation commands count only in the enrolled voice (fail closed when the model or the
-  profile is missing). `pal speaker status|test|forget`. Needs a `pando-stt` that speaks
-  voice protocol v3 and the CAM++ model in `~/.local/share/pando-pal/speaker/`; an older
-  `pando-stt` keeps working without it.
 - **Dangerous commands keep prompting in agent turns**: Pal turns Pando's auto-approve on
   with `explicitApproval`, so commands Pando flags as dangerous and sub-agent launches
   still come to Pal, which asks for the confirm phrase. A Pando that does not report
