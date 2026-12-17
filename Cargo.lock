@@ -4706,6 +4706,7 @@ dependencies = [
  "axum",
  "futures-util",
  "pando-client",
+ "serde",
  "serde_json",
  "speech",
  "tempfile",

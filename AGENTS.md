@@ -99,7 +99,8 @@ Rules for AI agents working in this repository.
   answers approvals (chat: deny; agent: allow non-explicit, explicit ones need
   `is_confirmation` of `[agent] confirm_phrase` heard in the same turn, fail-closed) and emits
   `Effect::Audit` lines (`services::audit` → `$XDG_STATE_HOME/pando-pal/actions.log`).
-  `pal-pando` switches Pando's session auto-approve on for agent runs and off at their end,
+  `pal-pando` switches Pando's session auto-approve on (with `explicitApproval: true`; a
+  Pando that does not report it gets none) for agent runs and off at their end,
   on cancel, on every chat ask and at connect/disconnect (`Conversation::end_agent`).
 - Presentation mode: `presentation.rs` (pure: command phrases → `keys::Key`, app allowlist
   `[presentation] apps`), `keys.rs` (`KeySender`: own thread, `zwp_virtual_keyboard_v1`, fixed
