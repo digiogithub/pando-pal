@@ -121,6 +121,12 @@ Rules for AI agents working in this repository.
   `[pando_serve]` folder (`ServeProcess`: free port, registry + `/health` readiness, SIGTERM then
   SIGKILL, dies with the daemon). Owned by `daemon.rs::pando_loop`, which stops the old server
   before starting the next. Never signal a Pando that Pal did not start.
+- Phonon voice: `pal-voice/src/server.rs` (`SpeechServer`: starts `ptts-openai-server`
+  on 127.0.0.1, `/health`, streamed `POST /v1/audio/speech` `pcm` 24 kHz, looks like a TTS
+  worker to the engine); `services::phonon_dir` / `phonon_server` (`[voice] voice` is a
+  checkpoint folder in `~/.local/share/pando-pal/voices/`, `speaker` = voice name,
+  `phonon_server` or `$PANDO_PAL_PHONON_SERVER`). Never bundle the server or the Phonon 40m
+  weights (CC BY-NC). Fake: `fake-worker speech-server`.
 - `crates/pal-voice/` — voice supervisor: `pando-stt`/`pando-tts` worker processes over
   voice-proto, mic capture/playback (`audio`), energy VAD, fake worker for tests. `wake.rs` =
   wake phrase matching; `Tuning` = the part that changes live (`VoiceHandle::tune`). The

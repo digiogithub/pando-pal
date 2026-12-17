@@ -5,6 +5,12 @@ versions follow semantic versioning.
 
 ## [Unreleased]
 
+- Phonon voices (Gradium): set `[voice] voice` to a Phonon checkpoint folder
+  (`~/.local/share/pando-pal/voices/phonon-40m-es`) and `speaker` to one of its voices
+  (`Iker`). Pal starts Phonon's `ptts-openai-server` on a loopback port and speaks through its
+  OpenAI-compatible API instead of `pando-tts`. Neither the server nor the weights are shipped:
+  the Phonon 40m weights are CC BY-NC 4.0 (non-commercial).
+
 ### Added
 
 - **Voice profile** (speaker check): record it in Settings → Voice profile or with

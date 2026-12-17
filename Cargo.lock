@@ -4751,6 +4751,8 @@ version = "0.3.0"
 dependencies = [
  "anyhow",
  "audio",
+ "reqwest",
+ "serde_json",
  "speech",
  "tempfile",
  "thiserror 2.0.21",

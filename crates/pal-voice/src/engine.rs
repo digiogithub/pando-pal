@@ -214,7 +214,10 @@ pub(crate) fn start(
         backoff: cfg.backoff,
     };
     let (stt, stt_join) = spawn_worker(stt_spec, news_tx.clone());
-    let (tts, tts_join) = spawn_worker(tts_spec, news_tx);
+    let (tts, tts_join) = match cfg.speech_server.clone() {
+        Some(server) => crate::server::spawn_speech_server(server, cfg.backoff, news_tx),
+        None => spawn_worker(tts_spec, news_tx),
+    };
     let engine = Engine {
         cfg,
         backend,

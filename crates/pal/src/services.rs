@@ -88,12 +88,73 @@ pub fn voice_config(cfg: &Config) -> Result<pal_voice::VoiceConfig, String> {
     let tts = worker_path(v.tts_worker.as_deref(), "pando-tts", TTS_ENV)?;
     let mut vc = pal_voice::VoiceConfig::new(stt, tts, models_dir(v.models_dir.as_deref()));
     vc.voice.clone_from(&v.voice);
+    vc.speaker = v.speaker.trim().to_owned();
+    if let Some(dir) = phonon_dir(&v.voice, &vc.models_dir) {
+        let program = phonon_server(v.phonon_server.as_deref())?;
+        let mut args: Vec<String> = vec![
+            "--model".into(),
+            dir.display().to_string(),
+            "--lang".into(),
+            v.language.clone(),
+            // Only the checkpoint's own voices: no catalog download at start.
+            "--voice-catalog".into(),
+            String::new(),
+        ];
+        if dir.join("model.q8.gguf").is_file() {
+            args.extend(["--quant".into(), "q8_0".into()]);
+        }
+        // An absolute path wins in `tts_model_dir` (`Path::join`).
+        vc.voice = dir.display().to_string();
+        vc.speech_server = Some(pal_voice::SpeechServer { program, args });
+    }
     vc.language.clone_from(&v.language);
     vc.speaker_model = crate::speaker::model_path(cfg);
     let profile =
         crate::speaker::profile_path().and_then(|p| crate::speaker::load(&p).ok().flatten());
     vc.tuning = voice_tuning(cfg, false, profile.as_ref());
     Ok(vc)
+}
+
+/// Environment override of Phonon's speech server.
+pub const PHONON_ENV: &str = "PANDO_PAL_PHONON_SERVER";
+
+/// The checkpoint folder of `voice` when it is a Phonon voice: `~/.local/share/pando-pal/voices/`
+/// first, then the models dir. A Phonon checkpoint holds `default-voice.safetensors` and
+/// `tokenizer.json`.
+pub fn phonon_dir(voice: &str, models_dir: &Path) -> Option<PathBuf> {
+    let is_phonon = |d: &Path| {
+        d.join("default-voice.safetensors").is_file() && d.join("tokenizer.json").is_file()
+    };
+    data_dir()
+        .map(|d| d.join("voices").join(voice))
+        .into_iter()
+        .chain([models_dir.join(voice)])
+        .find(|d| is_phonon(d))
+}
+
+/// `ptts-openai-server`: config, `$PANDO_PAL_PHONON_SERVER`, next to `pal`, `PATH`, then
+/// `~/.local/share/pando-pal/bin/`.
+pub fn phonon_server(configured: Option<&Path>) -> Result<PathBuf, String> {
+    const NAME: &str = "ptts-openai-server";
+    if let Some(p) = configured {
+        return if p.is_file() {
+            Ok(p.to_path_buf())
+        } else {
+            Err(format!("{NAME}: configured path {} not found", p.display()))
+        };
+    }
+    pal_voice::locate_worker(NAME, PHONON_ENV)
+        .or_else(|| {
+            data_dir()
+                .map(|d| d.join("bin").join(NAME))
+                .filter(|p| p.is_file())
+        })
+        .ok_or_else(|| {
+            format!(
+                "{NAME} not found (config phonon_server, ${PHONON_ENV}, next to pal, PATH, \
+                 ~/.local/share/pando-pal/bin): needed by the Phonon voice"
+            )
+        })
 }
 
 /// The part of the voice configuration that applies live.
@@ -325,6 +386,20 @@ pub fn local_time() -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phonon_checkpoints_are_recognised() -> Result<(), Box<dyn std::error::Error>> {
+        let d = tempfile::tempdir()?;
+        let voice = "phonon-test-checkpoint";
+        let dir = d.path().join(voice);
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("tokenizer.json"), "{}")?;
+        assert_eq!(phonon_dir(voice, d.path()), None, "no default voice yet");
+        std::fs::write(dir.join("default-voice.safetensors"), "x")?;
+        assert_eq!(phonon_dir(voice, d.path()), Some(dir));
+        assert_eq!(phonon_dir("piper-es_ES-davefx-medium", d.path()), None);
+        Ok(())
+    }
 
     #[test]
     fn models_dir_order() -> Result<(), Box<dyn std::error::Error>> {

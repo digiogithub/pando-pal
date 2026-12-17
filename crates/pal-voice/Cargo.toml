@@ -19,6 +19,9 @@ audio.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tokio = { workspace = true, features = ["process"] }
+# Loopback HTTP to the speech server (Phonon's ptts-openai-server); no TLS.
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde_json.workspace = true
 
 [dev-dependencies]
 anyhow.workspace = true

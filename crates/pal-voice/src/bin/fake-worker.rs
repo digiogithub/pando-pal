@@ -15,6 +15,10 @@
 //! - `--only-v2`: behave like a worker from before protocol v3 (refuse any other `Hello`).
 //! - `--embed X,Y,..`: vector answered to every `Embed` (default `1,0`); `LoadSpeaker` answers
 //!   `SpeakerReady` unless the path contains `missing`.
+//!
+//! `fake-worker speech-server [--exit] --addr HOST:PORT`: a stand-in for Phonon's
+//! `ptts-openai-server`. `GET /health` answers ok; `POST /v1/audio/speech` answers 300 ms of
+//! 24 kHz 16-bit PCM, or 400 when the body names the voice `nobody`. `--exit`: exit(4) at once.
 
 use std::io::{BufReader, BufWriter, Write};
 
@@ -75,6 +79,9 @@ fn parse() -> Result<Opts, String> {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("speech-server") {
+        speech_server();
+    }
     let o = match parse() {
         Ok(o) => o,
         Err(e) => {
@@ -235,4 +242,79 @@ fn serve(
         }
     }
     Ok(())
+}
+
+/// The `speech-server` mode (see the module docs). Never returns.
+fn speech_server() -> ! {
+    use std::io::{BufRead, Read};
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--exit") {
+        eprintln!("fake speech server: refusing to start");
+        std::process::exit(4);
+    }
+    let addr = args
+        .iter()
+        .position(|a| a == "--addr")
+        .and_then(|i| args.get(i + 1))
+        .cloned()
+        .unwrap_or_else(|| "127.0.0.1:8880".into());
+    let listener = match std::net::TcpListener::bind(&addr) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("fake speech server: {e}");
+            std::process::exit(1);
+        }
+    };
+    for stream in listener.incoming().flatten() {
+        std::thread::spawn(move || {
+            let mut r = std::io::BufReader::new(&stream);
+            let mut line = String::new();
+            if r.read_line(&mut line).is_err() {
+                return;
+            }
+            let mut len = 0usize;
+            loop {
+                let mut h = String::new();
+                if r.read_line(&mut h).is_err() || h.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = h.split_once(':')
+                    && k.eq_ignore_ascii_case("content-length")
+                {
+                    len = v.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0u8; len];
+            let _ = r.read_exact(&mut body);
+            let body = String::from_utf8_lossy(&body);
+            let (status, payload): (&str, Vec<u8>) = if line.starts_with("GET /health") {
+                ("200 OK", br#"{"status":"ok"}"#.to_vec())
+            } else if line.starts_with("POST /v1/audio/speech") && body.contains("\"nobody\"") {
+                (
+                    "400 Bad Request",
+                    br#"{"error":{"message":"unknown voice"}}"#.to_vec(),
+                )
+            } else if line.starts_with("POST /v1/audio/speech") {
+                let pcm = (0..7_200)
+                    .flat_map(|i| {
+                        let t = f64::from(i) / 24_000.0;
+                        #[allow(clippy::cast_possible_truncation)]
+                        let v = ((t * 440.0 * std::f64::consts::TAU).sin() * 8_000.0) as i16;
+                        v.to_le_bytes()
+                    })
+                    .collect();
+                ("200 OK", pcm)
+            } else {
+                ("404 Not Found", Vec::new())
+            };
+            let mut w = &stream;
+            let _ = write!(
+                w,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            let _ = w.write_all(&payload);
+        });
+    }
+    std::process::exit(0);
 }

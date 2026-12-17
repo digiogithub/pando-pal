@@ -518,3 +518,61 @@ async fn a_model_downloaded_later_is_loaded_on_reload() {
     until(&mut rx, |e| *e == VoiceEvent::Speaker(Ok(()))).await;
     h.shutdown().await;
 }
+
+fn with_speech_server(args: &[&str]) -> VoiceConfig {
+    let mut c = cfg(&["stt"], &["tts"]);
+    let mut server_args = vec!["speech-server".to_owned()];
+    server_args.extend(args.iter().map(|s| (*s).to_owned()));
+    c.speech_server = Some(pal_voice::SpeechServer {
+        program: FAKE.into(),
+        args: server_args,
+    });
+    c
+}
+
+#[tokio::test]
+async fn a_speech_server_speaks_in_place_of_the_tts_worker() {
+    let (h, mut rx, audio) = start(with_speech_server(&[]));
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    h.speak("Hola, soy Pips.".into(), 7).await;
+    until(&mut rx, |e| *e == VoiceEvent::SpeakingStarted(7)).await;
+    until(&mut rx, |e| *e == VoiceEvent::SpeakingFinished(7)).await;
+    assert!(audio.played_samples() > 0);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_speech_server_error_is_reported() {
+    let mut c = with_speech_server(&[]);
+    c.speaker = "nobody".into();
+    let (h, mut rx, _a) = start(c);
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    h.speak("Hola.".into(), 8).await;
+    let seen = until(&mut rx, |e| matches!(e, VoiceEvent::Error(_))).await;
+    assert!(
+        matches!(seen.last(), Some(VoiceEvent::Error(m)) if m.contains("400")),
+        "{seen:?}"
+    );
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_speech_server_that_cannot_start_is_reported_down() {
+    let (h, mut rx, _a) = start(with_speech_server(&["--exit"]));
+    let seen = until(&mut rx, |e| {
+        matches!(
+            e,
+            VoiceEvent::WorkerDown {
+                role: pal_voice::Role::Tts,
+                fatal: true,
+                ..
+            }
+        )
+    })
+    .await;
+    assert!(
+        seen.iter().any(|e| matches!(e, VoiceEvent::WorkerDown { reason, .. } if reason.contains("refusing to start"))),
+        "{seen:?}"
+    );
+    h.shutdown().await;
+}

@@ -93,6 +93,10 @@ pub(crate) struct WorkerHandle {
 }
 
 impl WorkerHandle {
+    pub(crate) fn new(tx: mpsc::UnboundedSender<ToWorker>) -> Self {
+        Self { tx }
+    }
+
     /// Queue a request for the current incarnation (dropped if it dies first).
     pub fn send(&self, msg: ToWorker) {
         let _ = self.tx.send(msg);

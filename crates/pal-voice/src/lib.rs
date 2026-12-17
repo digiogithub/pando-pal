@@ -15,6 +15,7 @@
 
 mod backend;
 mod engine;
+mod server;
 pub mod vad;
 pub mod wake;
 mod worker;
@@ -25,6 +26,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 pub use backend::{AudioBackend, CpalBackend, ErrorSink, FakeAudio, FrameSink};
+pub use server::SpeechServer;
 pub use voice_proto::{PROTOCOL_VERSION, Role, SPEAKER_VERSION};
 pub use worker::Backoff;
 
@@ -57,6 +59,8 @@ pub struct VoiceConfig {
     pub language: String,
     /// TTS speed factor (1.0 = normal).
     pub speed: f32,
+    /// Speak through this server (Phonon) instead of `tts_worker`.
+    pub speech_server: Option<SpeechServer>,
     /// Speaker-embedding model (ONNX) loaded into `pando-stt` when it speaks protocol v3.
     /// `None` = no speaker check and no enrolment.
     pub speaker_model: Option<PathBuf>,
@@ -149,6 +153,7 @@ impl VoiceConfig {
             speaker: String::new(),
             language: "es".into(),
             speed: 1.0,
+            speech_server: None,
             speaker_model: None,
             tuning: Tuning::default(),
             backoff: Backoff::default(),
@@ -331,7 +336,11 @@ pub fn spawn_with(
     if tokio::runtime::Handle::try_current().is_err() {
         return Err(VoiceError::NoRuntime);
     }
-    for w in [&cfg.stt_worker, &cfg.tts_worker] {
+    let tts = cfg
+        .speech_server
+        .as_ref()
+        .map_or(&cfg.tts_worker, |s| &s.program);
+    for w in [&cfg.stt_worker, tts] {
         if !w.is_file() {
             return Err(VoiceError::WorkerNotFound(w.clone()));
         }

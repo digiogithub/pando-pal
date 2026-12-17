@@ -143,8 +143,15 @@ pub struct VoiceSettings {
     /// Models directory. `None` = `~/.local/share/pando-pal/models`, falling back (read-only)
     /// to `~/.local/share/pando-assistant/models` when ours does not exist.
     pub models_dir: Option<PathBuf>,
-    /// TTS voice id (a model directory name, e.g. a Piper voice).
+    /// TTS voice id (a model directory name, e.g. a Piper voice). A Phonon checkpoint
+    /// (`phonon-40m-es`) is looked up first in `~/.local/share/pando-pal/voices/`.
     pub voice: String,
+    /// Voice inside a multi-voice model: a Phonon voice name (`Iker`) or a Kokoro speaker.
+    /// Empty = the model's default.
+    pub speaker: String,
+    /// Phonon's `ptts-openai-server`, used when `voice` is a Phonon checkpoint. `None` =
+    /// `$PANDO_PAL_PHONON_SERVER`, next to `pal`, `PATH`, then `~/.local/share/pando-pal/bin/`.
+    pub phonon_server: Option<PathBuf>,
     /// Language code for STT, TTS normalisation and memory (`es`, `en`).
     pub language: String,
     /// Silence after speech that ends listening (milliseconds).
@@ -198,6 +205,8 @@ impl Default for VoiceSettings {
             tts_worker: None,
             models_dir: None,
             voice: DEFAULT_VOICE.to_owned(),
+            speaker: String::new(),
+            phonon_server: None,
             language: "es".to_owned(),
             end_of_speech_ms: DEFAULT_END_OF_SPEECH_MS,
             wake_enabled: false,

@@ -13,6 +13,23 @@ pub fn run() -> Result<()> {
     println!("config        {}", config_path.display());
     println!("colour        {}", config.colour.as_str());
     println!("voice         {}", config.voice.voice);
+    let models = crate::services::models_dir(config.voice.models_dir.as_deref());
+    if let Some(dir) = crate::services::phonon_dir(&config.voice.voice, &models) {
+        let speaker = config.voice.speaker.trim();
+        println!(
+            "phonon        {} (voice {})",
+            dir.display(),
+            if speaker.is_empty() {
+                "default"
+            } else {
+                speaker
+            }
+        );
+        match crate::services::phonon_server(config.voice.phonon_server.as_deref()) {
+            Ok(p) => println!("phonon server {}", p.display()),
+            Err(e) => println!("phonon server missing: {e}"),
+        }
+    }
     for (name, path, env) in [
         (
             "pando-stt",
