@@ -220,6 +220,62 @@ impl Ports for SystemPorts {
     }
 }
 
+/// Pal's state dir (`$XDG_STATE_HOME/pando-pal`), for logs.
+pub fn state_dir() -> Option<PathBuf> {
+    let d = directories::ProjectDirs::from("", "", "pando-pal")?;
+    Some(
+        d.state_dir()
+            .map_or_else(|| d.data_dir().to_path_buf(), Path::to_path_buf),
+    )
+}
+
+/// The agent audit log (ADR 0003): one line per agent turn, tool call and approval.
+pub fn audit_log() -> Option<PathBuf> {
+    state_dir().map(|d| d.join("actions.log"))
+}
+
+/// Appends `line` to the audit log with a local timestamp. Best effort (logged on failure).
+pub fn audit(line: &str) {
+    use std::io::Write as _;
+    let Some(path) = audit_log() else {
+        return;
+    };
+    let write = || -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)?;
+        writeln!(f, "{} {}", local_stamp(), line.replace('\n', " "))
+    };
+    if let Err(e) = write() {
+        tracing::warn!(path = %path.display(), "cannot write the audit log: {e}");
+    }
+}
+
+/// Local `YYYY-MM-DD HH:MM:SS`.
+pub fn local_stamp() -> String {
+    // SAFETY: as in `local_time`.
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return format!("@{t}");
+        }
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    }
+}
+
 /// Local wall-clock `(hour, minute)` via `localtime_r` (honours `TZ` / `/etc/localtime`).
 pub fn local_time() -> (u32, u32) {
     // SAFETY: `time(NULL)` has no preconditions; `localtime_r` writes into our zeroed `tm`

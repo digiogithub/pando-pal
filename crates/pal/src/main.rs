@@ -101,6 +101,9 @@ enum Cmd {
         /// Do not speak the answer (only print it).
         #[arg(long)]
         silent: bool,
+        /// Agent turn: Pando's tools run without a per-call approval (needs `[agent] enabled`).
+        #[arg(long)]
+        agent: bool,
         /// Print the raw JSON report.
         #[arg(long)]
         json: bool,
@@ -192,6 +195,9 @@ fn client(cmd: Command, json: bool) -> ExitCode {
                     }
                     println!("  memory     {}", s.memory);
                     println!("  decision   {}", s.decision);
+                    if !s.agent.is_empty() {
+                        println!("  agent      {}", s.agent);
+                    }
                     println!("  talk       {}", s.conversation);
                     if !s.last_transcript.is_empty() {
                         println!("  heard      {:?}", s.last_transcript);
@@ -401,7 +407,19 @@ fn main() -> ExitCode {
         Cmd::State { name } => client(Command::State { name }, false),
         Cmd::Colour { name } => client(Command::Colour { name }, false),
         Cmd::Say { text } => client_output(Command::Say { text }, false),
-        Cmd::Ask { text, silent, json } => client_output(Command::Ask { text, silent }, json),
+        Cmd::Ask {
+            text,
+            silent,
+            agent,
+            json,
+        } => client_output(
+            Command::Ask {
+                text,
+                silent,
+                agent,
+            },
+            json,
+        ),
         Cmd::Memory { op } => {
             let (op, key) = match op {
                 MemoryOp::List => ("list", None),

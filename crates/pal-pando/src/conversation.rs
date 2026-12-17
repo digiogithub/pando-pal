@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use pando_client::api::ModelList;
-use pando_client::chat::{PermissionRequest, QuestionRequest};
+use pando_client::chat::{PermissionAction, PermissionRequest, QuestionRequest};
 use pando_client::connection::Snapshot;
 use pando_client::events::DecisionModelConfig;
 use pando_client::{
@@ -22,6 +22,8 @@ use crate::session::SessionStore;
 const REPLY_CHANNEL: usize = 256;
 /// Longest wait for the server-side cancel call.
 const CANCEL_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest wait for an auto-approve or permission answer call.
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
 /// Longest wait, before the next ask, for a cancelled run to stop on the server.
 const IDLE_WAIT: Duration = Duration::from_secs(3);
 /// Poll period of that wait.
@@ -164,8 +166,15 @@ pub enum ReplyEvent {
     Delta(String),
     /// A complete sentence for TTS (the first one is cut at a comma when long).
     Sentence(String),
-    /// Pando waits for a tool approval (v0.1 only reports it; the user answers in Pando).
-    NeedsApproval(String),
+    /// Pando waits for a tool approval. Answer with [`Conversation::respond_permission`].
+    NeedsApproval(Approval),
+    /// Pando started a tool call (once per call id).
+    Tool {
+        /// Tool name, e.g. `bash`.
+        name: String,
+        /// Display title or a short form of the arguments.
+        detail: String,
+    },
     /// Pando asks the user a question (v0.1 only reports it).
     Question(String),
     /// The run finished.
@@ -177,9 +186,51 @@ pub enum ReplyEvent {
     Offline(String),
 }
 
+/// A tool approval Pando waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Approval {
+    /// Request id (for [`Conversation::respond_permission`]).
+    pub id: String,
+    /// Session of the request.
+    pub session_id: String,
+    /// Tool asking, e.g. `bash`.
+    pub tool: String,
+    /// Pando's description, e.g. `Execute command: rm -rf build`.
+    pub description: String,
+    /// Pando never auto-approves it (dangerous command, sandbox escalation): only the user's
+    /// explicit answer may allow it.
+    pub explicit: bool,
+}
+
+impl Approval {
+    /// `tool: description`, either part alone when the other is empty.
+    pub fn summary(&self) -> String {
+        match (self.tool.trim(), self.description.trim()) {
+            ("", d) => d.to_owned(),
+            (t, "") => t.to_owned(),
+            (t, d) => format!("{t}: {d}"),
+        }
+    }
+}
+
+impl From<&PermissionRequest> for Approval {
+    fn from(p: &PermissionRequest) -> Self {
+        Self {
+            id: p.id.clone(),
+            session_id: p.session_id.clone(),
+            tool: p.tool_name.clone(),
+            description: p.description.clone(),
+            explicit: p.require_explicit_approval,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     session_id: Option<String>,
+    /// Pando's session auto-approve as last set by Pal: `(session, enabled)`. `None` =
+    /// unknown (start, failed call), so the next ask sets it.
+    auto_approve: Option<(String, bool)>,
     run: Option<Run>,
     next_run: u64,
     /// Session whose run was cancelled and may still be winding down on the server.
@@ -190,6 +241,8 @@ struct State {
 struct Run {
     id: u64,
     task: tokio::task::AbortHandle,
+    /// An `agent` run: the session's auto-approve is on while it lasts.
+    agent: bool,
 }
 
 #[derive(Debug)]
@@ -227,6 +280,35 @@ impl Inner {
             tracing::warn!(error = %e, "could not persist the pando session id");
         }
         true
+    }
+
+    /// Sets Pando's session auto-approve unless Pal already set it that way. Failures are
+    /// logged and leave the state unknown (the next ask tries again). Returns whether Pando
+    /// confirmed the value.
+    async fn set_auto_approve(&self, client: &PandoClient, sid: &str, enabled: bool) -> bool {
+        if self.state().auto_approve.as_ref() == Some(&(sid.to_owned(), enabled)) {
+            return true;
+        }
+        let ok = match tokio::time::timeout(CONTROL_TIMEOUT, client.set_auto_approve(sid, enabled))
+            .await
+        {
+            Ok(Ok(v)) if v == enabled => true,
+            Ok(Ok(v)) => {
+                tracing::warn!(enabled, got = v, "pando auto-approve not changed");
+                false
+            }
+            Ok(Err(e)) => {
+                tracing::warn!(error = %e, enabled, "pando auto-approve call failed");
+                false
+            }
+            Err(_) => {
+                tracing::warn!(enabled, "pando auto-approve call timed out");
+                false
+            }
+        };
+        self.state().auto_approve = ok.then(|| (sid.to_owned(), enabled));
+        tracing::info!(session = sid, enabled, ok, "pando auto-approve");
+        ok
     }
 
     fn finish_run(&self, run_id: u64) {
@@ -331,12 +413,19 @@ impl Conversation {
 
     /// Sends `ask` (wrapped by [`build_prompt`]) on the session and streams the reply. A run
     /// still in flight is cancelled first (barge-in). Fails fast when Pando is offline.
+    ///
+    /// `ask.agent` turns Pando's session auto-approve on for this run (off again when it
+    /// ends or is cancelled); any other ask makes sure it is off first (ADR 0003).
     pub async fn ask(&self, ask: Ask) -> Result<mpsc::Receiver<ReplyEvent>> {
-        self.ask_raw(&build_prompt(&ask)).await
+        self.start(&build_prompt(&ask), ask.agent).await
     }
 
     /// Like [`Conversation::ask`] with a prompt sent verbatim (no persona, facts or context).
     pub async fn ask_raw(&self, prompt: &str) -> Result<mpsc::Receiver<ReplyEvent>> {
+        self.start(prompt, false).await
+    }
+
+    async fn start(&self, prompt: &str, agent: bool) -> Result<mpsc::Receiver<ReplyEvent>> {
         if self.is_busy() {
             self.cancel().await;
         }
@@ -347,6 +436,10 @@ impl Conversation {
         };
         if let Some(sid) = cancelled.filter(|c| session_id.as_deref() == Some(c.as_str())) {
             wait_idle(&client, &sid).await;
+        }
+        // A new session gets it once Pando announces its id (see `pump`).
+        if let Some(sid) = session_id.as_deref() {
+            self.inner.set_auto_approve(&client, sid, agent).await;
         }
         let body = chat_body(
             session_id.as_deref(),
@@ -363,10 +456,11 @@ impl Conversation {
         st.next_run += 1;
         let run_id = st.next_run;
         let inner = self.inner.clone();
-        let task = tokio::spawn(pump(inner, client, stream, tx, run_id));
+        let task = tokio::spawn(pump(inner, client, stream, tx, run_id, agent));
         st.run = Some(Run {
             id: run_id,
             task: task.abort_handle(),
+            agent,
         });
         Ok(rx)
     }
@@ -392,13 +486,51 @@ impl Conversation {
             return;
         };
         let Some(client) = self.connected_client() else {
+            if run.agent {
+                self.inner.state().auto_approve = None;
+            }
             return;
         };
+        if run.agent {
+            self.inner.set_auto_approve(&client, &sid, false).await;
+        }
         match tokio::time::timeout(CANCEL_TIMEOUT, client.cancel(&sid)).await {
             Ok(Ok(_)) => {}
             Ok(Err(e)) => tracing::warn!(error = %e, "pando cancel failed"),
             Err(_) => tracing::warn!("pando cancel timed out"),
         }
+    }
+
+    /// Answers a tool approval Pando waits for (`allow` once, or deny).
+    pub async fn respond_permission(&self, approval: &Approval, allow: bool) -> Result<()> {
+        let client = self
+            .connected_client()
+            .ok_or_else(|| Error::from(self.status()))?;
+        let action = if allow {
+            PermissionAction::Allow
+        } else {
+            PermissionAction::Deny
+        };
+        match tokio::time::timeout(
+            CONTROL_TIMEOUT,
+            client.permissions_respond(&approval.id, &approval.session_id, action),
+        )
+        .await
+        {
+            Ok(r) => r.map(|_| ()).map_err(|e| self.map_error(e)),
+            Err(_) => Err(Error::Offline("permission answer timed out".to_owned())),
+        }
+    }
+
+    /// Makes sure the session's auto-approve is off (daemon start and shutdown). Best effort.
+    pub async fn end_agent(&self) {
+        let Some(sid) = self.session_id() else {
+            return;
+        };
+        let Some(client) = self.connected_client() else {
+            return;
+        };
+        self.inner.set_auto_approve(&client, &sid, false).await;
     }
 
     /// Forgets the session ("olvida esta conversación"): cancels any run and the next ask
@@ -512,14 +644,6 @@ async fn wait_idle(client: &PandoClient, sid: &str) {
     .await;
 }
 
-fn describe_permission(p: &PermissionRequest) -> String {
-    match (p.tool_name.trim(), p.description.trim()) {
-        ("", d) => d.to_owned(),
-        (t, "") => t.to_owned(),
-        (t, d) => format!("{t}: {d}"),
-    }
-}
-
 fn describe_question(q: &QuestionRequest) -> String {
     q.questions
         .iter()
@@ -560,9 +684,11 @@ async fn pump(
     mut stream: SseStream,
     tx: mpsc::Sender<ReplyEvent>,
     run_id: u64,
+    agent: bool,
 ) {
     let mut seg = SentenceStream::new();
     let mut new_session: Option<String> = None;
+    let mut tools_seen: Vec<String> = Vec::new();
     // `false` once the receiver is gone: stop reading (the run goes on in Pando).
     let send = |ev: ReplyEvent| {
         let tx = tx.clone();
@@ -586,6 +712,9 @@ async fn pump(
         match ev {
             ChatEvent::Session { session_id, .. } if !session_id.is_empty() => {
                 if inner.adopt_session(&session_id) {
+                    if agent {
+                        inner.set_auto_approve(&client, &session_id, true).await;
+                    }
                     new_session = Some(session_id);
                 }
             }
@@ -595,13 +724,26 @@ async fn pump(
                 out.extend(sentences.into_iter().map(ReplyEvent::Sentence));
             }
             // A tool call or an injected prompt closes the current text block.
-            ChatEvent::ToolCall(_)
-            | ChatEvent::SteeringInjected(_)
-            | ChatEvent::ConclusionInjected(_) => {
+            ChatEvent::ToolCall(call) => {
+                out.extend(seg.flush().into_iter().map(ReplyEvent::Sentence));
+                if !tools_seen.contains(&call.id) {
+                    tools_seen.push(call.id.clone());
+                    let detail = if call.title.trim().is_empty() {
+                        call.input.clone()
+                    } else {
+                        call.title.clone()
+                    };
+                    out.push(ReplyEvent::Tool {
+                        name: call.name.clone(),
+                        detail: detail.split_whitespace().collect::<Vec<_>>().join(" "),
+                    });
+                }
+            }
+            ChatEvent::SteeringInjected(_) | ChatEvent::ConclusionInjected(_) => {
                 out.extend(seg.flush().into_iter().map(ReplyEvent::Sentence));
             }
             ChatEvent::PermissionRequest(p) => {
-                out.push(ReplyEvent::NeedsApproval(describe_permission(&p)));
+                out.push(ReplyEvent::NeedsApproval(Approval::from(&p)));
             }
             ChatEvent::QuestionRequest(q) => out.push(ReplyEvent::Question(describe_question(&q))),
             ChatEvent::Error(e) => {
@@ -633,6 +775,10 @@ async fn pump(
             break None;
         }
     };
+    let sid = inner.state().session_id.clone();
+    if agent && let Some(sid) = sid {
+        inner.set_auto_approve(&client, &sid, false).await;
+    }
     if let Some(ev) = terminal {
         let done = ev == ReplyEvent::Done;
         let _ = tx.send(ev).await;

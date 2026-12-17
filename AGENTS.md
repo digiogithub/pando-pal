@@ -91,6 +91,13 @@ Rules for AI agents working in this repository.
   (`[pando_serve]`, endpoint, profile) apply live; the rest of `[voice]`, memory on/off, `[decision]` and
   unknown sections are reported as "restart needed". `pal colour` / tray colour now persist only the colour (re-read the file)
   so they never overwrite restart-only edits made by settings.
+- Agent mode (ADR 0003): `conversation.rs` sets the turn mode (click → agent when
+  `[agent] enabled && click`; wake phrase → chat; follow-up inherits; `pal ask --agent`),
+  answers approvals (chat: deny; agent: allow non-explicit, explicit ones need
+  `is_confirmation` of `[agent] confirm_phrase` heard in the same turn, fail-closed) and emits
+  `Effect::Audit` lines (`services::audit` → `$XDG_STATE_HOME/pando-pal/actions.log`).
+  `pal-pando` switches Pando's session auto-approve on for agent runs and off at their end,
+  on cancel, on every chat ask and at connect/disconnect (`Conversation::end_agent`).
 - `crates/pal/src/pando_serve.rs` — the `pando serve` Pal runs in the active
   `[pando_serve]` folder (`ServeProcess`: free port, registry + `/health` readiness, SIGTERM then
   SIGKILL, dies with the daemon). Owned by `daemon.rs::pando_loop`, which stops the old server
@@ -143,7 +150,8 @@ Rules for AI agents working in this repository.
 - Run: `pal daemon` (logs to stderr, filter with `PAL_LOG`, e.g. `PAL_LOG=debug`), then
   `pal status [--json]|talk|toggle|show|hide`, `pal state <name|auto>` (debug: force the
   character state), `pal colour <name>` (live + saved to config.toml), `pal doctor`,
-  `pal ask [--silent] [--json] "<text>"` (full turn from text, prints answer + timings),
+  `pal ask [--silent] [--agent] [--json] "<text>"` (full turn from text, prints answer +
+  timings; `--agent` = agent turn when `[agent] enabled`),
   `pal say "<text>"` (TTS only), `pal memory list|forget <words|#id>|export`,
   `pal settings` (window), `pal llm-models [words]` (Pando chat models),
   `pal folder [list|use <name|path>|off]` (folder of Pal's `pando serve`), `pal reload-config` (daemon re-reads config.toml).

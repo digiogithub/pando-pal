@@ -55,6 +55,9 @@ pub enum Command {
         text: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         silent: bool,
+        /// Ask for an agent turn (refused into a chat turn when `[agent]` is off).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        agent: bool,
     },
     /// Fast memory: `op` = `list`, `forget` (needs `key`) or `export`.
     Memory {
@@ -230,6 +233,12 @@ pub struct TurnReport {
     /// The System One decision, when the local matcher was unsure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decision: Option<DecisionReport>,
+    /// An agent turn (ADR 0003): Pando's tools ran without a per-call approval.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent: bool,
+    /// Tools Pando started in this turn, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
 }
 
 /// How a System One decision went (the utterance went to Pando unless `accepted`).
@@ -323,6 +332,9 @@ pub struct State {
     /// last decision (`last: accepted colour p=0.93 70 ms`).
     #[serde(default)]
     pub decision: String,
+    /// Agent mode (ADR 0003): `off`, `on (click, pal ask --agent)` …
+    #[serde(default)]
+    pub agent: String,
 }
 
 /// One response line.
@@ -513,6 +525,7 @@ mod tests {
             },
             decision: "ready (tev1:0.8b)".to_owned(),
             pando_folder: "work (/srv/work)".to_owned(),
+            agent: "off".to_owned(),
         }
     }
 
@@ -543,10 +556,12 @@ mod tests {
             Command::Ask {
                 text: "qué hora es".to_owned(),
                 silent: true,
+                agent: false,
             },
             Command::Ask {
                 text: "hola".to_owned(),
                 silent: false,
+                agent: true,
             },
             Command::Memory {
                 op: "list".to_owned(),
@@ -580,6 +595,7 @@ mod tests {
         let line = encode(&Request::new(Command::Ask {
             text: "hola".to_owned(),
             silent: false,
+            agent: false,
         }))?;
         assert_eq!(line, "{\"v\":1,\"cmd\":\"ask\",\"text\":\"hola\"}\n");
         let line = encode(&Request::new(Command::Memory {

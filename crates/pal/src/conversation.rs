@@ -25,9 +25,9 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-use pal_config::{Colour, ContextConfig};
+use pal_config::{AgentSettings, Colour, ContextConfig};
 use pal_memory::{ForgetOutcome, Intent, Memory, Resolution};
-use pal_pando::{AppContext, Ask, PandoStatus, ReplyEvent};
+use pal_pando::{AppContext, Approval, Ask, PandoStatus, ReplyEvent};
 use pal_voice::{Role, VoiceEvent};
 use tokio::sync::oneshot;
 
@@ -44,13 +44,18 @@ pub const THINK_TIMEOUT: Duration = Duration::from_secs(180);
 pub const SPEAK_TIMEOUT: Duration = Duration::from_secs(120);
 /// Safety net on top of the decision task's own hard deadline.
 pub const DECIDE_WATCHDOG: Duration = Duration::from_secs(3);
+/// How long Pal listens for the confirm phrase after asking for it.
+pub const CONFIRM_WAIT: Duration = Duration::from_secs(8);
+/// Longest action summary read out when asking for confirmation.
+const CONFIRM_SUMMARY_CHARS: usize = 140;
+/// Longest tool detail written to the audit log.
+const AUDIT_DETAIL_CHARS: usize = 200;
 /// Characters of the last transcript kept for `pal status`.
 const TRANSCRIPT_CHARS: usize = 120;
 
 /// Spoken notices (Spanish first, v0.1).
 pub mod say {
     pub const OFFLINE: &str = "Pando no está disponible ahora mismo.";
-    pub const APPROVAL: &str = "Pando necesita tu aprobación; ábrelo para responder.";
     pub const QUESTION: &str = "Pando te ha hecho una pregunta; ábrelo para responder.";
     pub const PANDO_ERROR: &str = "Pando ha tenido un problema con eso.";
     pub const PANDO_SLOW: &str = "Pando está tardando demasiado; lo dejo.";
@@ -65,14 +70,23 @@ pub mod say {
     pub const NEW_CONVERSATION: &str = "Vale, empezamos una conversación nueva.";
     pub const NOTHING_TO_REPEAT: &str = "Todavía no he dicho nada.";
     pub const UNMUTED: &str = "Vale, vuelvo a hablar.";
+    pub const AGENT_OFF: &str = "Eso necesita permisos que no tengo: activa el modo agente.";
+    pub const NEEDS_AGENT: &str = "Eso necesita el modo agente: pídemelo con un clic en el muñeco.";
+    pub const CONFIRMED: &str = "Vale, sigo.";
+    pub const NOT_CONFIRMED: &str = "No lo hago.";
+
+    /// Asks for the confirm phrase before an action Pando never auto-approves.
+    pub fn confirm(summary: &str, phrase: &str) -> String {
+        format!("Pando quiere hacer algo delicado: {summary}. Di «{phrase}» para seguir.")
+    }
 }
 
 /// Tray tooltip notices.
 pub mod notice {
-    pub const APPROVAL: &str = "Pando needs your approval: open Pando to answer";
     pub const QUESTION: &str = "Pando asked a question: open Pando to answer";
     pub const VOICE_DOWN: &str = "Voice is not available (see `pal status`)";
     pub const MUTED: &str = "Muted: answers are not spoken";
+    pub const CONFIRM: &str = "Pando waits for your confirmation: say the confirm phrase";
 }
 
 /// Where the conversation is.
@@ -105,10 +119,12 @@ impl Phase {
 pub enum Event {
     /// Click on the character, `pal talk`, tray Talk.
     Talk,
-    /// `pal ask`: a turn from text (no STT). `silent`: do not speak.
+    /// `pal ask`: a turn from text (no STT). `silent`: do not speak. `agent`: an agent turn
+    /// when `[agent]` allows it.
     Ask {
         text: String,
         silent: bool,
+        agent: bool,
         reply: Option<oneshot::Sender<TurnReport>>,
     },
     /// `pal say`: speak `text` (debug).
@@ -174,6 +190,13 @@ pub enum Effect {
     React,
     /// Tray tooltip notice (`None` clears it).
     Notice(Option<String>),
+    /// Answer a tool approval Pando waits for.
+    Permission {
+        approval: Approval,
+        allow: bool,
+    },
+    /// One line for the agent audit log (`actions.log`).
+    Audit(String),
 }
 
 /// Side effects the controller performs synchronously (faked in tests).
@@ -258,6 +281,12 @@ pub struct Controller {
     last_answer: String,
     last_transcript: String,
     last_latency: Latency,
+    /// `[agent]` settings (live).
+    agent: AgentSettings,
+    /// This turn is an agent turn.
+    turn_agent: bool,
+    /// Pando waits for the user's confirm phrase for this request.
+    awaiting: Option<Approval>,
 }
 
 impl std::fmt::Debug for Controller {
@@ -309,6 +338,23 @@ impl Controller {
             last_answer: String::new(),
             last_transcript: String::new(),
             last_latency: Latency::default(),
+            agent: AgentSettings::default(),
+            turn_agent: false,
+            awaiting: None,
+        }
+    }
+
+    /// New `[agent]` settings (daemon start, `reload_config`); used from the next turn on.
+    pub fn set_agent(&mut self, agent: AgentSettings) {
+        self.agent = agent;
+    }
+
+    /// `off`, `on (click)` or `on (pal ask --agent only)`, for `pal status`.
+    pub fn agent_label(&self) -> String {
+        match (self.agent.enabled, self.agent.click) {
+            (false, _) => "off".to_owned(),
+            (true, true) => "on (click, pal ask --agent)".to_owned(),
+            (true, false) => "on (pal ask --agent)".to_owned(),
         }
     }
 
@@ -413,12 +459,17 @@ impl Controller {
             Event::Ask {
                 text,
                 silent,
+                agent,
                 reply,
             } => {
                 self.interrupt(now, &mut fx);
                 self.begin_turn(now, &mut fx);
                 self.waiter = reply;
                 self.silent = silent;
+                if agent && !self.agent.enabled {
+                    tracing::warn!("agent turn asked while [agent] is off: chat turn");
+                }
+                self.set_turn_agent(agent && self.agent.enabled, "ask", &mut fx);
                 self.marks.start = Some(now);
                 self.process_text(text, now, &mut fx);
             }
@@ -495,6 +546,10 @@ impl Controller {
                 }
                 self.maybe_finish(now, &mut fx);
             }
+            Phase::Transcribing if age >= TRANSCRIBE_TIMEOUT && self.awaiting.is_some() => {
+                tracing::warn!("no transcript of the confirmation after {age:?}");
+                self.deny_awaiting("no transcript", now, &mut fx);
+            }
             Phase::Transcribing if age >= TRANSCRIBE_TIMEOUT => {
                 tracing::warn!("no transcript after {age:?}; giving up");
                 self.report.error = Some("no transcript".to_owned());
@@ -541,8 +596,22 @@ impl Controller {
         }
     }
 
+    /// Sets the mode of the turn that just began; agent turns are logged.
+    fn set_turn_agent(&mut self, agent: bool, origin: &str, fx: &mut Vec<Effect>) {
+        self.turn_agent = agent;
+        self.report.agent = agent;
+        if agent {
+            fx.push(Effect::Audit(format!(
+                "turn {} agent ({origin})",
+                self.turn
+            )));
+        }
+    }
+
+    /// A click (or `pal talk`, tray Talk, the hotkey): an agent turn when `[agent]` allows it.
     fn start_listening(&mut self, now: Instant, fx: &mut Vec<Effect>) {
         self.begin_turn(now, fx);
+        self.set_turn_agent(self.agent.enabled && self.agent.click, "click", fx);
         if !self.stt_ok {
             tracing::info!(voice = %self.voice_status, "talk: speech recognition unavailable");
             fx.push(Effect::Notice(Some(notice::VOICE_DOWN.to_owned())));
@@ -590,6 +659,8 @@ impl Controller {
         self.sleeping = false;
         self.report = TurnReport::default();
         self.marks = Marks::default();
+        self.turn_agent = false;
+        self.awaiting = None;
         fx.push(Effect::Notice(self.muted.then(|| notice::MUTED.to_owned())));
     }
 
@@ -605,6 +676,17 @@ impl Controller {
                     fx.push(Effect::Cancel);
                 }
             }
+        }
+        if let Some(a) = self.awaiting.take() {
+            fx.push(Effect::Audit(format!(
+                "turn {} denied {} (interrupted)",
+                self.turn,
+                a.summary()
+            )));
+            fx.push(Effect::Permission {
+                approval: a,
+                allow: false,
+            });
         }
         self.pando_pending = false;
         self.decision_pending = None;
@@ -640,6 +722,15 @@ impl Controller {
     }
 
     fn maybe_finish(&mut self, now: Instant, fx: &mut Vec<Effect>) {
+        // The confirmation request has been spoken: listen for the answer in the same turn.
+        if matches!(self.phase, Phase::Thinking | Phase::Speaking)
+            && self.awaiting.is_some()
+            && self.outstanding.is_empty()
+        {
+            fx.push(Effect::ListenFor(CONFIRM_WAIT));
+            self.set_phase(Phase::Listening, now);
+            return;
+        }
         if matches!(self.phase, Phase::Thinking | Phase::Speaking)
             && !self.pando_pending
             && self.decision_pending.is_none()
@@ -650,9 +741,12 @@ impl Controller {
                 && self.report.error.is_none()
                 && !self.follow_up.is_zero()
                 && self.stt_ok;
+            let agent = self.turn_agent;
             self.finish(now);
             if reply {
                 self.begin_turn(now, fx);
+                // A follow-up keeps the mode of the turn it answers.
+                self.set_turn_agent(agent, "follow-up", fx);
                 self.can_follow_up = true;
                 self.following_up = true;
                 fx.push(Effect::ListenFor(self.follow_up));
@@ -687,6 +781,31 @@ impl Controller {
     }
 
     fn process_text(&mut self, text: String, now: Instant, fx: &mut Vec<Effect>) {
+        if let Some(a) = self.awaiting.take() {
+            let allow = is_confirmation(&text, &self.agent.confirm_phrase);
+            tracing::info!(%text, allow, "confirmation answer");
+            fx.push(Effect::Audit(format!(
+                "turn {} {} {} (said: {})",
+                self.turn,
+                if allow { "confirmed" } else { "denied" },
+                a.summary(),
+                clip(&text, AUDIT_DETAIL_CHARS)
+            )));
+            fx.push(Effect::Permission { approval: a, allow });
+            fx.push(Effect::Notice(None));
+            self.set_phase(Phase::Thinking, now);
+            self.speak(
+                if allow {
+                    say::CONFIRMED
+                } else {
+                    say::NOT_CONFIRMED
+                },
+                now,
+                fx,
+            );
+            self.maybe_finish(now, fx);
+            return;
+        }
         let text = text.trim().to_owned();
         self.report.text = text.clone();
         if text.is_empty() {
@@ -790,6 +909,7 @@ impl Controller {
             .unwrap_or_default();
         self.pando_pending = true;
         self.set_phase(Phase::Thinking, now);
+        let agent = self.turn_agent;
         fx.push(Effect::Ask {
             turn: self.turn,
             ask: Ask {
@@ -798,6 +918,7 @@ impl Controller {
                 facts,
                 // Filled by the daemon, like the context.
                 assistant: String::new(),
+                agent,
             },
         });
     }
@@ -900,14 +1021,18 @@ impl Controller {
                 }
                 self.speak(&s, now, fx);
             }
-            ReplyEvent::NeedsApproval(what) => {
-                tracing::info!(%what, "pando needs approval");
-                self.pando_pending = false;
-                // A spoken reply would cancel the run that waits in Pando.
-                self.can_follow_up = false;
-                fx.push(Effect::Notice(Some(notice::APPROVAL.to_owned())));
-                self.speak(say::APPROVAL, now, fx);
+            ReplyEvent::Tool { name, detail } => {
+                tracing::info!(tool = %name, %detail, "pando tool call");
+                if self.turn_agent {
+                    fx.push(Effect::Audit(format!(
+                        "turn {} tool {name}: {}",
+                        self.turn,
+                        clip(&detail, AUDIT_DETAIL_CHARS)
+                    )));
+                }
+                self.report.tools.push(name);
             }
+            ReplyEvent::NeedsApproval(a) => self.on_approval(a, now, fx),
             ReplyEvent::Question(q) => {
                 tracing::info!(question = %q, "pando asked a question");
                 self.pando_pending = false;
@@ -928,6 +1053,86 @@ impl Controller {
             }
         }
         self.maybe_finish(now, fx);
+    }
+
+    /// A tool approval reached Pal (ADR 0003). Chat turns deny it; agent turns allow what
+    /// Pando would have auto-approved (the request raced the auto-approve switch) and ask
+    /// the user's confirm phrase for what Pando never auto-approves.
+    fn on_approval(&mut self, a: Approval, now: Instant, fx: &mut Vec<Effect>) {
+        tracing::info!(what = %a.summary(), explicit = a.explicit, agent = self.turn_agent, "pando needs approval");
+        let turn = self.turn;
+        if !self.turn_agent {
+            fx.push(Effect::Audit(format!(
+                "turn {turn} denied {} (chat turn)",
+                a.summary()
+            )));
+            self.report.error = Some(format!("denied in a chat turn: {}", a.summary()));
+            fx.push(Effect::Permission {
+                approval: a,
+                allow: false,
+            });
+            let line = if self.agent.enabled && self.agent.click {
+                say::NEEDS_AGENT
+            } else {
+                say::AGENT_OFF
+            };
+            self.speak(line, now, fx);
+            return;
+        }
+        if !a.explicit {
+            fx.push(Effect::Audit(format!(
+                "turn {turn} allowed {}",
+                a.summary()
+            )));
+            fx.push(Effect::Permission {
+                approval: a,
+                allow: true,
+            });
+            return;
+        }
+        if self.silent || !self.stt_ok || self.awaiting.is_some() {
+            // Nobody can say the confirm phrase (or one is pending already): fail closed.
+            fx.push(Effect::Audit(format!(
+                "turn {turn} denied {} (cannot confirm)",
+                a.summary()
+            )));
+            self.report.error = Some(format!("needs confirmation: {}", a.summary()));
+            fx.push(Effect::Permission {
+                approval: a,
+                allow: false,
+            });
+            return;
+        }
+        let summary = clip(&a.summary(), CONFIRM_SUMMARY_CHARS);
+        fx.push(Effect::Audit(format!(
+            "turn {turn} asks confirmation {}",
+            a.summary()
+        )));
+        fx.push(Effect::Notice(Some(notice::CONFIRM.to_owned())));
+        // A follow-up turn would cancel the run that waits in Pando: the answer is heard in
+        // this turn (see `maybe_finish`).
+        self.can_follow_up = false;
+        self.awaiting = Some(a);
+        self.speak(&say::confirm(&summary, &self.agent.confirm_phrase), now, fx);
+    }
+
+    /// The confirmation never came: deny and keep waiting for Pando.
+    fn deny_awaiting(&mut self, why: &str, now: Instant, fx: &mut Vec<Effect>) {
+        if let Some(a) = self.awaiting.take() {
+            fx.push(Effect::Audit(format!(
+                "turn {} denied {} ({why})",
+                self.turn,
+                a.summary()
+            )));
+            fx.push(Effect::Permission {
+                approval: a,
+                allow: false,
+            });
+            fx.push(Effect::Notice(None));
+            self.set_phase(Phase::Thinking, now);
+            self.speak(say::NOT_CONFIRMED, now, fx);
+            self.maybe_finish(now, fx);
+        }
     }
 
     fn on_voice(&mut self, v: VoiceEvent, now: Instant, fx: &mut Vec<Effect>) {
@@ -977,6 +1182,9 @@ impl Controller {
                 }
             }
             VoiceEvent::Wake => self.on_wake(now, fx),
+            VoiceEvent::NoSpeech if self.awaiting.is_some() => {
+                self.deny_awaiting("no answer", now, fx);
+            }
             VoiceEvent::NoSpeech => {
                 if matches!(self.phase, Phase::Listening | Phase::Transcribing) {
                     self.report.route = "empty".to_owned();
@@ -998,6 +1206,13 @@ impl Controller {
                 if self.outstanding.remove(&id) {
                     self.maybe_finish(now, fx);
                 }
+            }
+            VoiceEvent::Error(e) if self.awaiting.is_some() => {
+                tracing::warn!("voice: {e}");
+                if self.phase == Phase::Listening {
+                    fx.push(Effect::StopListening);
+                }
+                self.deny_awaiting("voice error", now, fx);
             }
             VoiceEvent::Error(e) => {
                 tracing::warn!("voice: {e}");
@@ -1146,6 +1361,56 @@ fn intent_name(i: &Intent) -> &'static str {
 }
 
 /// "Son las tres y cuarto de la tarde." (12-hour clock, Spanish).
+/// Lower case, no accents, letters and digits only, split in words.
+fn words(text: &str) -> Vec<String> {
+    let folded: String = text
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'ä' => 'a',
+            'é' | 'è' | 'ë' => 'e',
+            'í' | 'ì' | 'ï' => 'i',
+            'ó' | 'ò' | 'ö' => 'o',
+            'ú' | 'ù' | 'ü' => 'u',
+            c if c.is_alphanumeric() => c,
+            _ => ' ',
+        })
+        .collect();
+    folded.split_whitespace().map(str::to_owned).collect()
+}
+
+/// Words that turn a confirmation into a refusal ("no confirmo", "para, no lo confirmo").
+const NEGATIONS: &[&str] = &[
+    "no", "nunca", "cancela", "cancelar", "para", "espera", "stop",
+];
+/// Extra words tolerated around the confirm phrase ("vale, confirmo").
+const CONFIRM_SLACK: usize = 3;
+
+/// The answer is the confirm phrase: its words in order, few other words, no negation.
+/// Fail-closed: anything unclear is a refusal.
+pub fn is_confirmation(text: &str, phrase: &str) -> bool {
+    let said = words(text);
+    let want = words(phrase);
+    if want.is_empty() || said.len() > want.len() + CONFIRM_SLACK {
+        return false;
+    }
+    if said.iter().any(|w| NEGATIONS.contains(&w.as_str())) {
+        return false;
+    }
+    said.windows(want.len()).any(|w| w == want.as_slice())
+}
+
+/// Cuts `s` to `max` characters (one line), adding `…` when cut.
+fn clip(s: &str, max: usize) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let mut out: String = one.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 pub fn spanish_time(hour: u32, minute: u32) -> String {
     const HOURS: [&str; 12] = [
         "doce", "una", "dos", "tres", "cuatro", "cinco", "seis", "siete", "ocho", "nueve", "diez",
@@ -1456,6 +1721,7 @@ mod tests {
             Event::Ask {
                 text: "qué hora es".into(),
                 silent: true,
+                agent: false,
                 reply: Some(tx),
             },
         );
@@ -1475,6 +1741,7 @@ mod tests {
             Event::Ask {
                 text: "recuerda que mi proyecto principal es Pando".into(),
                 silent: true,
+                agent: false,
                 reply: Some(tx),
             },
         );
@@ -1649,13 +1916,13 @@ mod tests {
             Event::Ask {
                 text: "¿qué tiempo hace?".into(),
                 silent: false,
+                agent: false,
                 reply: None,
             },
         );
         answered(&mut t, "Sol.");
         assert_eq!(t.c.phase(), Phase::Idle);
         for ev in [
-            ReplyEvent::NeedsApproval("bash".into()),
             ReplyEvent::Question("¿cuál?".into()),
             ReplyEvent::Error("boom".into()),
         ] {
@@ -1691,16 +1958,218 @@ mod tests {
         assert_eq!(t.c.phase(), Phase::Transcribing);
     }
 
+    fn approval(explicit: bool) -> Approval {
+        Approval {
+            id: "p1".into(),
+            session_id: "s1".into(),
+            tool: "bash".into(),
+            description: "Execute command: rm -rf build".into(),
+            explicit,
+        }
+    }
+
+    fn permissions(fx: &[Effect]) -> Vec<bool> {
+        fx.iter()
+            .filter_map(|e| match e {
+                Effect::Permission { allow, .. } => Some(*allow),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn audits(fx: &[Effect]) -> Vec<String> {
+        fx.iter()
+            .filter_map(|e| match e {
+                Effect::Audit(l) => Some(l.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn agent_on() -> AgentSettings {
+        AgentSettings {
+            enabled: true,
+            ..AgentSettings::default()
+        }
+    }
+
     #[test]
-    fn approval_and_question_notices() {
+    fn chat_turns_deny_approvals() {
         let mut t = T::new();
-        t.utter("borra el fichero");
-        let fx = t.reply(10, ReplyEvent::NeedsApproval("bash".into()));
-        assert!(fx.contains(&Effect::Notice(Some(notice::APPROVAL.to_owned()))));
-        let s = speaks(&fx);
-        assert_eq!(s[0].0, say::APPROVAL);
+        let (_, ask) = asked(&t.utter("borra el fichero")).unwrap_or_default();
+        assert!(!ask.agent);
+        let fx = t.reply(10, ReplyEvent::NeedsApproval(approval(false)));
+        assert_eq!(permissions(&fx), [false]);
+        assert_eq!(speaks(&fx)[0].0, say::AGENT_OFF);
+        // The run goes on in Pando: the turn waits for it.
+        assert_eq!(t.c.phase(), Phase::Thinking);
+        t.c.set_agent(agent_on());
+        t.utter("x");
+        t.c.turn_agent = false;
+        let fx = t.reply(10, ReplyEvent::NeedsApproval(approval(false)));
+        assert_eq!(speaks(&fx)[0].0, say::NEEDS_AGENT);
+    }
+
+    #[test]
+    fn click_starts_an_agent_turn_and_follow_ups_keep_it() {
+        let mut t = T::new();
+        t.c.set_agent(agent_on());
+        t.c.set_follow_up(Duration::from_secs(5));
+        let fx = t.ev(0, Event::Talk);
+        assert!(
+            audits(&fx).iter().any(|l| l.ends_with("agent (click)")),
+            "{fx:?}"
+        );
+        t.ev(1500, Event::Talk);
+        let (_, ask) = asked(&t.voice(20, VoiceEvent::Final("compila el proyecto".into())))
+            .unwrap_or_default();
+        assert!(ask.agent);
+        let fx = t.reply(
+            5,
+            ReplyEvent::Tool {
+                name: "bash".into(),
+                detail: "cargo build".into(),
+            },
+        );
+        assert_eq!(audits(&fx).len(), 1);
+        // A request that raced the auto-approve switch: allowed.
+        let fx = t.reply(5, ReplyEvent::NeedsApproval(approval(false)));
+        assert_eq!(permissions(&fx), [true]);
+        let fx = answered(&mut t, "Hecho.");
+        assert!(fx.contains(&Effect::ListenFor(Duration::from_secs(5))));
+        t.voice(0, VoiceEvent::EndOfSpeech);
+        let (_, ask) =
+            asked(&t.voice(20, VoiceEvent::Final("y ahora los tests".into()))).unwrap_or_default();
+        assert!(ask.agent, "follow-up keeps the mode");
+    }
+
+    #[test]
+    fn wake_phrase_and_disabled_agent_give_chat_turns() {
+        let mut t = T::new();
+        t.c.set_agent(agent_on());
+        t.voice(0, VoiceEvent::Wake);
+        t.voice(0, VoiceEvent::EndOfSpeech);
+        let (_, ask) =
+            asked(&t.voice(0, VoiceEvent::Final("borra todo".into()))).unwrap_or_default();
+        assert!(!ask.agent);
+        t.c.set_agent(AgentSettings::default());
+        let fx = t.ev(
+            0,
+            Event::Ask {
+                text: "borra todo".into(),
+                silent: true,
+                agent: true,
+                reply: None,
+            },
+        );
+        assert!(!asked(&fx).unwrap_or_default().1.agent);
+        t.c.set_agent(AgentSettings {
+            enabled: true,
+            click: false,
+            ..AgentSettings::default()
+        });
+        assert!(!asked(&t.utter("borra todo")).unwrap_or_default().1.agent);
+    }
+
+    #[test]
+    fn explicit_approval_needs_the_confirm_phrase() {
+        for (said, allow) in [
+            ("Confirmo.", true),
+            ("vale, confirmo", true),
+            ("no confirmo", false),
+            ("sí", false),
+        ] {
+            let mut t = T::new();
+            t.c.set_agent(agent_on());
+            t.utter("limpia el proyecto");
+            let fx = t.reply(10, ReplyEvent::NeedsApproval(approval(true)));
+            assert!(permissions(&fx).is_empty());
+            assert!(fx.contains(&Effect::Notice(Some(notice::CONFIRM.to_owned()))));
+            let s = speaks(&fx);
+            assert!(
+                s[0].0.contains("rm -rf build") && s[0].0.contains("«confirmo»"),
+                "{s:?}"
+            );
+            t.voice(0, VoiceEvent::SpeakingStarted(s[0].1));
+            let fx = t.voice(0, VoiceEvent::SpeakingFinished(s[0].1));
+            assert!(fx.contains(&Effect::ListenFor(CONFIRM_WAIT)), "{fx:?}");
+            assert_eq!(t.c.phase(), Phase::Listening);
+            t.voice(900, VoiceEvent::EndOfSpeech);
+            let fx = t.voice(20, VoiceEvent::Final(said.into()));
+            assert_eq!(permissions(&fx), [allow], "{said}");
+            assert!(
+                asked(&fx).is_none(),
+                "the answer is not a question for Pando"
+            );
+            let s = speaks(&fx);
+            assert_eq!(
+                s[0].0,
+                if allow {
+                    say::CONFIRMED
+                } else {
+                    say::NOT_CONFIRMED
+                }
+            );
+            // Same turn: Pando's run goes on and finishes it.
+            t.voice(0, VoiceEvent::SpeakingFinished(s[0].1));
+            assert_eq!(t.c.phase(), Phase::Thinking);
+            answered(&mut t, "Listo.");
+            assert_eq!(t.c.phase(), Phase::Idle);
+        }
+    }
+
+    #[test]
+    fn explicit_approval_fails_closed() {
+        // No answer.
+        let mut t = T::new();
+        t.c.set_agent(agent_on());
+        t.utter("limpia");
+        let s = speaks(&t.reply(10, ReplyEvent::NeedsApproval(approval(true))));
         t.voice(0, VoiceEvent::SpeakingFinished(s[0].1));
-        assert_eq!(t.c.phase(), Phase::Idle);
+        let fx = t.voice(8000, VoiceEvent::NoSpeech);
+        assert_eq!(permissions(&fx), [false]);
+        assert_eq!(t.c.phase(), Phase::Thinking);
+        // A click while Pal waits stops listening: the transcript is the answer.
+        t.utter("limpia");
+        let s = speaks(&t.reply(10, ReplyEvent::NeedsApproval(approval(true))));
+        t.voice(0, VoiceEvent::SpeakingFinished(s[0].1));
+        let fx = t.ev(0, Event::Talk);
+        assert_eq!(t.c.phase(), Phase::Transcribing, "{fx:?}");
+        // `pal ask --silent`: nobody can confirm.
+        let mut t = T::new();
+        t.c.set_agent(agent_on());
+        t.ev(
+            0,
+            Event::Ask {
+                text: "limpia".into(),
+                silent: true,
+                agent: true,
+                reply: None,
+            },
+        );
+        let fx = t.reply(10, ReplyEvent::NeedsApproval(approval(true)));
+        assert_eq!(permissions(&fx), [false]);
+    }
+
+    #[test]
+    fn confirmation_matching() {
+        assert!(is_confirmation("Confirmo", "confirmo"));
+        assert!(is_confirmation("¡confirmo!", "Confirmo"));
+        assert!(is_confirmation("sí, lo confirmo", "confirmo"));
+        assert!(is_confirmation("adelante pips", "adelante pips"));
+        assert!(!is_confirmation("no, no confirmo", "confirmo"));
+        assert!(!is_confirmation(
+            "confirmo que no quiero eso ahora mismo",
+            "confirmo"
+        ));
+        assert!(!is_confirmation("conforme", "confirmo"));
+        assert!(!is_confirmation("", "confirmo"));
+        assert!(!is_confirmation("confirmo", ""));
+    }
+
+    #[test]
+    fn question_notice() {
+        let mut t = T::new();
         t.utter("haz algo");
         let fx = t.reply(10, ReplyEvent::Question("¿cuál?".into()));
         assert_eq!(speaks(&fx)[0].0, say::QUESTION);
@@ -1860,6 +2329,7 @@ mod tests {
                 Event::Ask {
                     text: "abre fairfox".into(),
                     silent: true,
+                    agent: false,
                     reply: Some(tx),
                 },
             );

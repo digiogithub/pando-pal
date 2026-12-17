@@ -11,7 +11,7 @@ use axum::extract::{Path, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
-use pal_pando::{Ask, Conversation, Error, PandoConfig, ReplyEvent, build_prompt};
+use pal_pando::{Approval, Ask, Conversation, Error, PandoConfig, ReplyEvent, build_prompt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -27,6 +27,10 @@ struct Mock {
     script: Option<Vec<(String, Value)>>,
     /// Session id announced when the request carries none.
     new_session: String,
+    /// `POST /sessions/{id}/auto-approve` calls: `(session, enabled)`.
+    auto_approve: Vec<(String, bool)>,
+    /// `POST /permissions/respond` bodies.
+    responses: Vec<Value>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -124,6 +128,25 @@ async fn rename(
     axum::Json(json!({}))
 }
 
+async fn set_auto_approve(
+    State(s): State<Shared>,
+    Path(id): Path<String>,
+    body: axum::Json<Value>,
+) -> axum::Json<Value> {
+    let enabled = body
+        .0
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    lock(&s).auto_approve.push((id.clone(), enabled));
+    axum::Json(json!({"sessionId": id, "enabled": enabled}))
+}
+
+async fn permission_respond(State(s): State<Shared>, body: axum::Json<Value>) -> axum::Json<Value> {
+    lock(&s).responses.push(body.0);
+    axum::Json(json!({"status": "ok"}))
+}
+
 struct Server {
     addr: SocketAddr,
     state: Shared,
@@ -153,6 +176,8 @@ async fn serve_on(addr: SocketAddr, state: Shared) -> Server {
             get(|| async { axum::Json(json!({"running": false})) }),
         )
         .route("/api/v1/sessions/{id}", patch(rename))
+        .route("/api/v1/sessions/{id}/auto-approve", post(set_auto_approve))
+        .route("/api/v1/permissions/respond", post(permission_respond))
         .with_state(state.clone());
     let listener = TcpListener::bind(addr)
         .await
@@ -450,7 +475,17 @@ async fn permission_question_and_tool_flush() {
         vec![
             ReplyEvent::Delta("Voy a mirarlo".into()),
             ReplyEvent::Sentence("Voy a mirarlo".into()),
-            ReplyEvent::NeedsApproval("bash: Run ls".into()),
+            ReplyEvent::Tool {
+                name: "bash".into(),
+                detail: "ls".into(),
+            },
+            ReplyEvent::NeedsApproval(Approval {
+                id: "p1".into(),
+                session_id: "sess-new-1".into(),
+                tool: "bash".into(),
+                description: "Run ls".into(),
+                explicit: false,
+            }),
             ReplyEvent::Question("¿Cuál?".into()),
             ReplyEvent::Error("provider failed".into()),
         ]
@@ -555,4 +590,94 @@ async fn stream_cut_mid_reply_maps_to_offline() {
     assert_eq!(ev[0], ReplyEvent::Delta("Hola. Esto".into()));
     assert_eq!(ev[1], ReplyEvent::Sentence("Hola.".into()));
     assert!(matches!(ev.last(), Some(ReplyEvent::Offline(_))), "{ev:?}");
+}
+
+#[tokio::test]
+async fn agent_turns_switch_auto_approve_around_the_run() {
+    let server = serve(Some(deltas(&["Hecho."]))).await;
+    let dir = tmp();
+    let conv = Conversation::connect(config(&server, &dir))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // New session: switched on when Pando announces it, off when the run ends.
+    let mut ask = Ask::new("borra build");
+    ask.agent = true;
+    collect(
+        conv.ask(ask.clone())
+            .await
+            .unwrap_or_else(|e| panic!("{e}")),
+    )
+    .await;
+    // Known session, agent again: on before the request, off after.
+    collect(conv.ask(ask).await.unwrap_or_else(|e| panic!("{e}"))).await;
+    // Chat turn: already off, no call.
+    collect(
+        conv.ask(Ask::new("hola"))
+            .await
+            .unwrap_or_else(|e| panic!("{e}")),
+    )
+    .await;
+    let m = lock(&server.state);
+    let s = "sess-new-1".to_owned();
+    assert_eq!(
+        m.auto_approve,
+        vec![
+            (s.clone(), true),
+            (s.clone(), false),
+            (s.clone(), true),
+            (s.clone(), false),
+        ]
+    );
+    assert!(
+        build_prompt(&Ask::new("x")).len()
+            < m.chat_bodies[0]["prompt"].as_str().map_or(0, str::len)
+    );
+}
+
+#[tokio::test]
+async fn chat_turn_on_a_stored_session_turns_auto_approve_off() {
+    let server = serve(Some(deltas(&["Hola."]))).await;
+    let dir = tmp();
+    std::fs::write(dir.path().join("pando-session"), "sess-old").unwrap_or_else(|e| panic!("{e}"));
+    let conv = Conversation::connect(config(&server, &dir))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    collect(
+        conv.ask(Ask::new("hola"))
+            .await
+            .unwrap_or_else(|e| panic!("{e}")),
+    )
+    .await;
+    assert_eq!(
+        lock(&server.state).auto_approve,
+        vec![("sess-old".to_owned(), false)]
+    );
+}
+
+#[tokio::test]
+async fn respond_permission_posts_the_answer() {
+    let server = serve(Some(deltas(&["x"]))).await;
+    let dir = tmp();
+    let conv = Conversation::connect(config(&server, &dir))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let a = Approval {
+        id: "p9".into(),
+        session_id: "s1".into(),
+        tool: "bash".into(),
+        description: "Execute command: rm -rf build".into(),
+        explicit: true,
+    };
+    conv.respond_permission(&a, true)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    conv.respond_permission(&a, false)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let m = lock(&server.state);
+    assert_eq!(
+        m.responses[0],
+        json!({"id": "p9", "sessionId": "s1", "action": "allow"})
+    );
+    assert_eq!(m.responses[1]["action"], json!("deny"));
 }

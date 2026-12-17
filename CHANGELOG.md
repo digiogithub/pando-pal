@@ -3,6 +3,24 @@
 All notable changes to Pando Pal. Format: [Keep a Changelog](https://keepachangelog.com/);
 versions follow semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- **Agent mode** (`[agent]`, off by default; ADR 0003). With `enabled = true`, a click on
+  the character (or `pal ask --agent`) starts an agent turn: Pal turns on Pando's
+  auto-approve for its session while the turn lasts, so Pando's tools run without a
+  per-call approval, and the request carries an instruction to ask for «confirmo» before
+  destructive or outward-facing actions. Actions Pando never auto-approves are read out and
+  allowed only when you say the confirm phrase (`confirm_phrase`). Wake-phrase turns stay
+  chat turns until the speaker check exists. Agent turns, tool calls and approvals are
+  logged to `~/.local/state/pando-pal/actions.log`; `pal status` shows the mode.
+
+### Changed
+
+- In a chat turn Pal now refuses Pando's permission requests instead of leaving the run
+  waiting for an answer nobody could give.
+
 ## [0.2.0] — 2026-12-13
 
 ### Added

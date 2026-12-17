@@ -26,6 +26,8 @@ pub struct ReloadPlan {
     pub listening: bool,
     /// Only the list of folders changed (live: tray menu, names).
     pub folders: bool,
+    /// `[agent]` changed (live: read at the start of every turn).
+    pub agent: bool,
     /// Changed fields that only apply after a daemon restart.
     pub restart: Vec<&'static str>,
 }
@@ -49,6 +51,7 @@ impl ReloadPlan {
                 v != old.voice
             },
             folders: old.pando_serve.folders != new.pando_serve.folders,
+            agent: old.agent != new.agent,
             restart: Vec::new(),
         };
         if old.voice.needs_restart(&new.voice) {
@@ -72,6 +75,7 @@ impl ReloadPlan {
         probe.memory = old.memory.clone();
         probe.decision = old.decision.clone();
         probe.pando_serve = old.pando_serve.clone();
+        probe.agent = old.agent.clone();
         probe.hotkey_help.clone_from(&old.hotkey_help);
         if probe != *old {
             plan.restart.push("other settings");
@@ -99,6 +103,9 @@ impl ReloadPlan {
         }
         if self.folders {
             applied.push("folder list");
+        }
+        if self.agent {
+            applied.push("agent");
         }
         if let Some(on) = self.logging {
             applied.push(if on {

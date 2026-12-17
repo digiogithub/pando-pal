@@ -281,6 +281,32 @@ impl Default for DecisionSettings {
     }
 }
 
+/// Agent mode (ADR 0003, `docs/m3-design.md`): turns that may run Pando's tools without a
+/// per-call approval. Applies live.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentSettings {
+    /// Allow agent turns at all. Off by default.
+    pub enabled: bool,
+    /// A click on the character (also tray Talk, `pal talk`, the hotkey) starts an agent turn.
+    pub click: bool,
+    /// What the user says to allow an action Pando never auto-approves.
+    pub confirm_phrase: String,
+}
+
+/// Default `[agent] confirm_phrase`.
+pub const DEFAULT_CONFIRM_PHRASE: &str = "confirmo";
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            click: true,
+            confirm_phrase: DEFAULT_CONFIRM_PHRASE.to_owned(),
+        }
+    }
+}
+
 /// One folder Pal can run `pando serve` in (`[[pando_serve.folders]]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -374,6 +400,8 @@ pub struct Config {
     pub decision: DecisionSettings,
     /// The `pando serve` Pal runs itself.
     pub pando_serve: PandoServeSettings,
+    /// Agent mode.
+    pub agent: AgentSettings,
     /// How to bind the talk hotkey (shown in settings and `pal status`).
     pub hotkey_help: String,
 }
@@ -391,6 +419,7 @@ impl Default for Config {
             memory: MemorySettings::default(),
             decision: DecisionSettings::default(),
             pando_serve: PandoServeSettings::default(),
+            agent: AgentSettings::default(),
             hotkey_help: DEFAULT_HOTKEY_HELP.to_owned(),
         }
     }

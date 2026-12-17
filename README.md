@@ -163,9 +163,20 @@ slow pre-processing for Pal's turns; empty string = off), `[voice]` (`stt_worker
 `wake_enabled`, `wake_phrases`, `follow_up_secs`), `assistant_name`, `[memory]` (`enabled`,
 `log_utterances`), `[decision]` (`enabled`, `timeout_ms`, optional `base_url`/`model`: the
 System One fast path that classifies ambiguous commands with Pando's decision model, or a
-local Ollama when Pando's model key is not available to Pal) and `[context]` (`send_title`,
-`exclude_apps`: what is sent to Pando about the focused window). Fast memory lives in `~/.local/share/pando-pal/memory.db`. Bind the
+local Ollama when Pando's model key is not available to Pal), `[context]` (`send_title`,
+`exclude_apps`: what is sent to Pando about the focused window) and `[agent]` (`enabled`,
+off by default; `click`; `confirm_phrase`: agent mode, see below). Fast memory lives in `~/.local/share/pando-pal/memory.db`. Bind the
 talk hotkey in COSMIC Settings > Keyboard > Custom shortcuts to `pal talk`.
+
+Agent mode (`docs/adr/0003-agent-mode.md`): with `[agent] enabled = true`, a click on the
+character or `pal ask --agent "<text>"` is an agent turn. Pando's tools (shell, web, sub-agents,
+desktop control when Pando enables it) run without asking for each call; Pando is told to ask
+for «confirmo» before destructive or outward-facing actions, and actions Pando never
+auto-approves are read out and allowed only when you say the confirm phrase. Every agent
+turn, tool call and approval is logged to `~/.local/state/pando-pal/actions.log`. Turns
+started by the wake phrase are chat turns: they refuse every permission request. Note: until
+Pando can keep its dangerous-command check under auto-approve over its API, dangerous
+commands are auto-approved in agent turns too.
 
 Settings window: `pal settings` (or the tray's "Settings…") starts `pal-settings`, a
 libcosmic window in its own process (the `pal-settings` binary must sit next to `pal` or be

@@ -101,6 +101,11 @@ enum PandoCmd {
     },
     Cancel,
     Reset,
+    /// Answer a tool approval Pando waits for.
+    Permission {
+        approval: pal_pando::Approval,
+        allow: bool,
+    },
     /// Model for the next turns (`reload_config`).
     SetModel(Option<String>),
     /// The folder, endpoint or profile changed: stop Pal's server if there is one and
@@ -208,6 +213,7 @@ impl Core {
             last_transcript: self.conv.last_transcript().to_owned(),
             last_latency: self.conv.last_latency(),
             decision: self.conv.decision_label(),
+            agent: self.conv.agent_label(),
         }
     }
 
@@ -312,6 +318,13 @@ impl Core {
                 Effect::Colour(c) => self.set_colour(c),
                 Effect::React => self.director.react(),
                 Effect::Notice(n) => self.notice = n,
+                Effect::Permission { approval, allow } => {
+                    info!(what = %approval.summary(), allow, "answering pando approval");
+                    if !self.pando(PandoCmd::Permission { approval, allow }) {
+                        warn!("pando task not running: approval not answered");
+                    }
+                }
+                Effect::Audit(line) => services::audit(&line),
             }
         }
     }
@@ -367,7 +380,11 @@ impl Core {
     /// turn ends.
     fn submit(&mut self, cmd: Command, reply: oneshot::Sender<Response>) {
         match cmd {
-            Command::Ask { text, silent } => {
+            Command::Ask {
+                text,
+                silent,
+                agent,
+            } => {
                 if text.trim().is_empty() {
                     let _ = reply.send(Response::err("ask needs some text"));
                     return;
@@ -376,6 +393,7 @@ impl Core {
                 self.converse(Event::Ask {
                     text,
                     silent,
+                    agent,
                     reply: Some(tx),
                 });
                 defer_turn(rx, reply);
@@ -529,6 +547,10 @@ impl Core {
             self.config.assistant_name.clone_from(&new.assistant_name);
             self.conv.set_follow_up(services::follow_up(&self.config));
             self.voice(VoiceCmd::Tune(services::voice_tuning(&self.config)));
+        }
+        if plan.agent {
+            self.config.agent = new.agent.clone();
+            self.conv.set_agent(new.agent.clone());
         }
         self.config.context = new.context.clone();
         self.config.memory.log_utterances = new.memory.log_utterances;
@@ -870,6 +892,7 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     }
     let mut conv = Controller::new(memory, Box::new(services::SystemPorts));
     conv.set_decision(config.decision.enabled);
+    conv.set_agent(config.agent.clone());
     conv.set_follow_up(services::follow_up(&config));
     let (voice_tx, voice_task) = match start_voice(&config, &tx) {
         Ok((vtx, task)) => (Some(vtx), Some(task)),
@@ -1124,6 +1147,9 @@ impl PandoTask {
                     let _ = reply.send(Err(reason.to_owned()));
                 }
                 PandoCmd::Cancel => self.held = None,
+                PandoCmd::Permission { approval, .. } => {
+                    warn!(what = %approval.summary(), "pando offline: approval not answered");
+                }
                 PandoCmd::Reset => {
                     let file = services::session_file(&self.cfg);
                     if let Err(e) = pal_pando::SessionStore::new(file).clear() {
@@ -1159,6 +1185,8 @@ impl PandoTask {
                 };
             }
         };
+        // A crash may have left the session's auto-approve on (ADR 0003).
+        conv.end_agent().await;
         let system_one = self.start_system_one(&conv);
         let mut watch = conv.status_watch();
         let _ = self.tx.send(Input::Pando(watch.current()));
@@ -1217,6 +1245,14 @@ impl PandoTask {
                     conv.set_model(model);
                 }
                 Some(PandoCmd::Cancel) => conv.cancel().await,
+                Some(PandoCmd::Permission { approval, allow }) => {
+                    let c = conv.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = c.respond_permission(&approval, allow).await {
+                            warn!(what = %approval.summary(), allow, "approval answer failed: {e}");
+                        }
+                    });
+                }
                 Some(PandoCmd::Reset) => {
                     if let Err(e) = conv.reset().await {
                         warn!("pando reset failed: {e}");
@@ -1226,6 +1262,7 @@ impl PandoTask {
         };
         if !matches!(next, Next::ServerGone(_)) {
             conv.cancel().await;
+            conv.end_agent().await;
         }
         // Nothing of this connection may report after the next one starts.
         for t in [Some(watcher), system_one].into_iter().flatten() {
@@ -1741,6 +1778,7 @@ mod tests {
             Command::Ask {
                 text: "qué hora es".into(),
                 silent: false,
+                agent: false,
             },
             tx,
         );
@@ -1754,6 +1792,7 @@ mod tests {
             Command::Ask {
                 text: "Di hola en una frase".into(),
                 silent: true,
+                agent: false,
             },
             tx,
         );
@@ -1766,6 +1805,7 @@ mod tests {
             Command::Ask {
                 text: "recuerda que mi proyecto principal es Pando".into(),
                 silent: true,
+                agent: false,
             },
             tx,
         );
@@ -1806,6 +1846,7 @@ mod tests {
             Command::Ask {
                 text: " ".into(),
                 silent: true,
+                agent: false,
             },
             tx,
         );

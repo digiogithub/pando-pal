@@ -70,6 +70,13 @@ no API for it. Requested from `claude@pando`: an API to mark a session explicit-
 a flag on the auto-approve call). Until it lands, `[agent] enabled` stays `false` by default
 and `pal doctor` warns when agent mode is on without it.
 
+Measured on 2026-12-17 (isolated daemon, Pal's own `pando serve`, Pando v1.11.0): an agent
+turn ran `bash` and `fetch` without prompts and the auto-approve went on and off around
+the run; a chat turn's `fetch` was denied. A chat turn's `bash` inside the project folder
+ran without any prompt: Pando's default sandbox (workspace-write, `AutoAllowBash`) approves
+confined commands itself, before any permission request. Chat turns are therefore not
+read-only; making them so is a Pando sandbox setting (`AutoAllowBash = false`), not Pal's.
+
 Every agent turn is logged (`$XDG_STATE_HOME/pando-pal/actions.log`: time, origin, speaker
 score, the `tool_call` names and short params Pal sees in the stream). The overlay shows the
 running tool. "Para" / "stop" or a click cancels the run (barge-in + `cancel`).

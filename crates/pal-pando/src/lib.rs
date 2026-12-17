@@ -18,11 +18,11 @@ mod segment;
 mod session;
 
 pub use conversation::{
-    Conversation, Error, PandoConfig, PandoStatus, ReplyEvent, Result, StatusWatch,
+    Approval, Conversation, Error, PandoConfig, PandoStatus, ReplyEvent, Result, StatusWatch,
 };
 /// Pando's System One decision-model config (`GET /api/v1/config/decision-model`).
 pub use pando_client::api::{ModelInfo, ModelList};
 pub use pando_client::events::{DecisionModelConfig, DecisionRouter};
-pub use prompt::{AppContext, Ask, FACTS_TOKEN_BUDGET, PERSONA, build_prompt};
+pub use prompt::{AGENT_BLOCK, AppContext, Ask, FACTS_TOKEN_BUDGET, PERSONA, build_prompt};
 pub use segment::SentenceStream;
 pub use session::SessionStore;
