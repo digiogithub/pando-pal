@@ -1,0 +1,12 @@
+[package]
+name = "key-inject"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Spike S4 (docs/m3-design.md §6): which key-injection paths COSMIC offers to Pal.
+[workspace]
+
+[dependencies]
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
