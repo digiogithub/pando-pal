@@ -1617,6 +1617,9 @@ mod tests {
         fn local_time(&self) -> (u32, u32) {
             (9, 30)
         }
+        fn pick(&mut self, _n: usize) -> usize {
+            0
+        }
     }
 
     #[test]

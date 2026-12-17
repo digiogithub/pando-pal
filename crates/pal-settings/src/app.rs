@@ -120,6 +120,7 @@ pub enum Message {
     AgentEnabled(bool),
     AgentClick(bool),
     ConfirmPhrase(String),
+    Challenge(bool),
     /// Presentation mode on/off right now (IPC, not saved).
     PresentationNow(bool),
     NewPresentationApp(String),
@@ -618,18 +619,28 @@ impl App {
                     )
                     .toggler(self.form.agent_click, Message::AgentClick),
             );
-        let confirm = settings::section().title("Confirmation").add(
-            settings::item::builder("Confirm phrase")
-                .description(
-                    "What you say to allow an action Pando never approves on its own \
+        let confirm = settings::section()
+            .title("Confirmation")
+            .add(
+                settings::item::builder("Confirm phrase")
+                    .description(
+                        "What you say to allow an action Pando never approves on its own \
                      (dangerous commands, launching sub-agents). Anything else denies it.",
-                )
-                .control(
-                    widget::text_input("confirmo", &self.form.confirm_phrase)
-                        .on_input(Message::ConfirmPhrase)
-                        .width(Length::Fixed(220.0)),
-                ),
-        );
+                    )
+                    .control(
+                        widget::text_input("confirmo", &self.form.confirm_phrase)
+                            .on_input(Message::ConfirmPhrase)
+                            .width(Length::Fixed(220.0)),
+                    ),
+            )
+            .add(
+                settings::item::builder("Add a random word")
+                    .description(
+                        "Pal asks for \"confirmo naranja\", with a different word each time, so a \
+                     recording or a video of you cannot confirm.",
+                    )
+                    .toggler(self.form.challenge, Message::Challenge),
+            );
         let state = match &self.status {
             Ok(st) if !st.agent.is_empty() => format!("Daemon: agent {}", st.agent),
             Ok(_) => "Daemon: agent mode not reported (older daemon)".to_owned(),
@@ -1039,6 +1050,7 @@ impl cosmic::Application for App {
             Message::AgentEnabled(b) => self.form.agent_enabled = b,
             Message::AgentClick(b) => self.form.agent_click = b,
             Message::ConfirmPhrase(s) => self.form.confirm_phrase = s,
+            Message::Challenge(b) => self.form.challenge = b,
             Message::PresentationNow(on) => {
                 return blocking(
                     move || ipc(Command::Presentation { on: Some(on) }),

@@ -208,7 +208,25 @@ pub trait Ports: Send {
     fn launch_app(&mut self, name: &str) -> Result<String, String>;
     /// Local wall-clock time `(hour 0..24, minute 0..60)`.
     fn local_time(&self) -> (u32, u32);
+    /// An unpredictable number in `0..n` (`n > 0`), for the confirmation challenge.
+    fn pick(&mut self, n: usize) -> usize;
 }
+
+/// Words added to the confirm phrase (distinct, easy to say and to recognise).
+pub const CHALLENGE_WORDS: &[&str] = &[
+    "naranja",
+    "montaña",
+    "ventana",
+    "guitarra",
+    "tortuga",
+    "planeta",
+    "caramelo",
+    "bicicleta",
+    "girasol",
+    "castillo",
+    "tormenta",
+    "elefante",
+];
 
 /// The window the user is working in, for Pando's request context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,6 +307,8 @@ pub struct Controller {
     turn_agent: bool,
     /// Pando waits for the user's confirm phrase for this request.
     awaiting: Option<Approval>,
+    /// What the user must say for it (confirm phrase, plus the challenge word).
+    expected: String,
     /// Presentation mode: command phrases send keys, answers are not spoken.
     presentation: bool,
 }
@@ -345,6 +365,7 @@ impl Controller {
             agent: AgentSettings::default(),
             turn_agent: false,
             awaiting: None,
+            expected: String::new(),
             presentation: false,
         }
     }
@@ -792,7 +813,7 @@ impl Controller {
 
     fn process_text(&mut self, text: String, now: Instant, fx: &mut Vec<Effect>) {
         if let Some(a) = self.awaiting.take() {
-            let allow = is_confirmation(&text, &self.agent.confirm_phrase);
+            let allow = is_confirmation(&text, &self.expected);
             tracing::info!(%text, allow, "confirmation answer");
             fx.push(Effect::Audit(format!(
                 "turn {} {} {} (said: {})",
@@ -1123,7 +1144,12 @@ impl Controller {
         // this turn (see `maybe_finish`).
         self.can_follow_up = false;
         self.awaiting = Some(a);
-        self.speak(&say::confirm(&summary, &self.agent.confirm_phrase), now, fx);
+        self.expected = self.agent.confirm_phrase.trim().to_owned();
+        if self.agent.challenge {
+            let word = CHALLENGE_WORDS[self.ports.pick(CHALLENGE_WORDS.len())];
+            self.expected = format!("{} {word}", self.expected);
+        }
+        self.speak(&say::confirm(&summary, &self.expected), now, fx);
     }
 
     /// The confirmation never came: deny and keep waiting for Pando.
@@ -1533,6 +1559,9 @@ mod tests {
             } else {
                 Err(format!("no desktop entry for {name}"))
             }
+        }
+        fn pick(&mut self, _n: usize) -> usize {
+            0
         }
         fn local_time(&self) -> (u32, u32) {
             (15, 15)
@@ -2091,9 +2120,11 @@ mod tests {
     #[test]
     fn explicit_approval_needs_the_confirm_phrase() {
         for (said, allow) in [
-            ("Confirmo.", true),
-            ("vale, confirmo", true),
-            ("no confirmo", false),
+            ("Confirmo naranja.", true),
+            ("vale, confirmo naranja", true),
+            ("confirmo", false),
+            ("confirmo ventana", false),
+            ("no confirmo naranja", false),
             ("sí", false),
         ] {
             let mut t = T::new();
@@ -2104,7 +2135,7 @@ mod tests {
             assert!(fx.contains(&Effect::Notice(Some(notice::CONFIRM.to_owned()))));
             let s = speaks(&fx);
             assert!(
-                s[0].0.contains("rm -rf build") && s[0].0.contains("«confirmo»"),
+                s[0].0.contains("rm -rf build") && s[0].0.contains("«confirmo naranja»"),
                 "{s:?}"
             );
             t.voice(0, VoiceEvent::SpeakingStarted(s[0].1));
@@ -2133,6 +2164,24 @@ mod tests {
             answered(&mut t, "Listo.");
             assert_eq!(t.c.phase(), Phase::Idle);
         }
+    }
+
+    #[test]
+    fn without_challenge_the_bare_phrase_confirms() {
+        let mut t = T::new();
+        t.c.set_agent(AgentSettings {
+            challenge: false,
+            ..agent_on()
+        });
+        t.utter("limpia el proyecto");
+        let fx = t.reply(10, ReplyEvent::NeedsApproval(approval(true)));
+        let s = speaks(&fx);
+        assert!(s[0].0.contains("«confirmo»"), "{s:?}");
+        t.voice(0, VoiceEvent::SpeakingStarted(s[0].1));
+        t.voice(0, VoiceEvent::SpeakingFinished(s[0].1));
+        t.voice(900, VoiceEvent::EndOfSpeech);
+        let fx = t.voice(20, VoiceEvent::Final("confirmo".into()));
+        assert_eq!(permissions(&fx), [true]);
     }
 
     #[test]

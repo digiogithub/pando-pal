@@ -66,6 +66,8 @@ pub struct Form {
     pub agent_click: bool,
     /// `[agent] confirm_phrase`.
     pub confirm_phrase: String,
+    /// `[agent] challenge`.
+    pub challenge: bool,
     /// `[presentation] apps`.
     pub presentation_apps: Vec<String>,
 }
@@ -104,6 +106,7 @@ impl Form {
             agent_enabled: c.agent.enabled,
             agent_click: c.agent.click,
             confirm_phrase: c.agent.confirm_phrase.clone(),
+            challenge: c.agent.challenge,
             presentation_apps: c.presentation.apps.clone(),
         }
     }
@@ -140,6 +143,7 @@ impl Form {
         c.agent.enabled = self.agent_enabled;
         c.agent.click = self.agent_click;
         confirm.clone_into(&mut c.agent.confirm_phrase);
+        c.agent.challenge = self.challenge;
         c.presentation.apps = normalise_apps(&self.presentation_apps);
         c.assistant_name = non_empty(self.assistant_name.trim())
             .unwrap_or_else(|| pal_config::DEFAULT_ASSISTANT_NAME.to_owned());

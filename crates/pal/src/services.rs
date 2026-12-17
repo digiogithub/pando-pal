@@ -224,6 +224,19 @@ impl Ports for SystemPorts {
     fn local_time(&self) -> (u32, u32) {
         local_time()
     }
+
+    fn pick(&mut self, n: usize) -> usize {
+        use std::hash::{BuildHasher, Hasher};
+        // RandomState is seeded from the OS; mix in the clock so each call differs.
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos()),
+        );
+        let n = u64::try_from(n.max(1)).unwrap_or(1);
+        usize::try_from(h.finish() % n).unwrap_or(0)
+    }
 }
 
 /// Pal's state dir (`$XDG_STATE_HOME/pando-pal`), for logs.

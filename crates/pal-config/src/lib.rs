@@ -292,6 +292,9 @@ pub struct AgentSettings {
     pub click: bool,
     /// What the user says to allow an action Pando never auto-approves.
     pub confirm_phrase: String,
+    /// Add a random word to the confirm phrase each time ("confirmo naranja"), so a
+    /// recording or a video of the user cannot confirm.
+    pub challenge: bool,
 }
 
 /// Presentation mode (ADR 0003): which apps receive presentation keys. Applies live.
@@ -331,6 +334,7 @@ impl Default for AgentSettings {
             enabled: false,
             click: true,
             confirm_phrase: DEFAULT_CONFIRM_PHRASE.to_owned(),
+            challenge: true,
         }
     }
 }

@@ -170,3 +170,11 @@ action is legitimate. Hence Pando's dangerous-command floor, the audit log and t
 
 Order: A, B (agent mode only from a click until D lands, decision Q2), C+D, E, F; G in
 parallel. Decisions: `docs/adr/0003-agent-mode.md`.
+
+## Confirmation challenge (2026-12-17)
+
+A speaker check cannot tell the user from a recording or a clone of their voice. With
+`[agent] challenge = true` (default) Pal adds a random word from a fixed list to the
+confirm phrase each time ("di «confirmo naranja»"); only the full phrase heard in the same
+turn allows the request. A pre-recorded clip cannot know the word. Turn it off in
+Settings → Agent to accept the bare phrase.
