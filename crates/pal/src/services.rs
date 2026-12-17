@@ -89,13 +89,21 @@ pub fn voice_config(cfg: &Config) -> Result<pal_voice::VoiceConfig, String> {
     let mut vc = pal_voice::VoiceConfig::new(stt, tts, models_dir(v.models_dir.as_deref()));
     vc.voice.clone_from(&v.voice);
     vc.language.clone_from(&v.language);
-    vc.tuning = voice_tuning(cfg, false);
+    vc.speaker_model = crate::speaker::model_path(cfg);
+    let profile =
+        crate::speaker::profile_path().and_then(|p| crate::speaker::load(&p).ok().flatten());
+    vc.tuning = voice_tuning(cfg, false, profile.as_ref());
     Ok(vc)
 }
 
 /// The part of the voice configuration that applies live.
-/// `presentation`: also listen for the presentation command phrases.
-pub fn voice_tuning(cfg: &Config, presentation: bool) -> pal_voice::Tuning {
+/// `presentation`: also listen for the presentation command phrases. `profile`: the voice
+/// profile for `[speaker] check`.
+pub fn voice_tuning(
+    cfg: &Config,
+    presentation: bool,
+    profile: Option<&crate::speaker::Profile>,
+) -> pal_voice::Tuning {
     let mut keywords = vec!["Pando".to_owned()];
     let name = cfg.assistant_name.trim();
     if !name.is_empty() && name != "Pando" {
@@ -110,6 +118,7 @@ pub fn voice_tuning(cfg: &Config, presentation: bool) -> pal_voice::Tuning {
         } else {
             Vec::new()
         },
+        speaker: crate::speaker::gate(cfg, profile),
     }
 }
 

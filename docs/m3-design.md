@@ -178,3 +178,20 @@ A speaker check cannot tell the user from a recording or a clone of their voice.
 confirm phrase each time ("di «confirmo naranja»"); only the full phrase heard in the same
 turn allows the request. A pre-recorded clip cannot know the word. Turn it off in
 Settings → Agent to accept the bare phrase.
+
+## Speaker check, as built (2026-12-17)
+
+- `pal-voice` asks `pando-stt` for protocol v3 and falls back to v2 (relaunch) for an older
+  worker; with v3 and a model file it sends `LoadSpeaker` and reports `VoiceEvent::Speaker`.
+- `Tuning::speaker` (`SpeakerGate`): the audio checked for a wake phrase / command (up to
+  2.5 s) is also sent as `Embed`; a match needs cosine >= `[speaker] min_score` / 100
+  (default 50). Other voices give `VoiceEvent::NotRecognised` (logged to actions.log). No
+  model or no profile with the check on: every wake phrase and command is ignored.
+- Enrolment: `VoiceHandle::sample` records one sentence (8 s to start, end-of-speech
+  silence trimmed, 1–10 s) and returns its embedding; the daemon keeps the samples
+  (IPC `speaker` ops `sample|save|discard|test|forget|status`) and stores the normalised mean
+  in `$XDG_DATA_HOME/pando-pal/speaker.json` (0600). Model lookup: `[speaker] model`, then
+  `$XDG_DATA_HOME/pando-pal/speaker/campplus_sv_zh_en_16k.onnx`, then
+  `<models>/campplus-sv-zh-en/`.
+- Not covered yet: follow-up replies and the confirm phrase are not speaker-checked (the
+  random challenge word covers recordings); a click never is.

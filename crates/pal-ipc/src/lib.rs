@@ -83,6 +83,52 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<bool>,
     },
+    /// Voice profile (speaker check). `op`: `status`; `sample` (record one sentence from the
+    /// microphone for the enrolment; answered when it is recorded); `save` (the recorded
+    /// samples become the profile); `discard` (drop them); `test` (record one sentence and
+    /// report its score against the profile); `forget` (delete the profile). Answered in
+    /// `text`.
+    Speaker {
+        op: String,
+    },
+}
+
+/// Sentences the user reads for the voice profile, one per sample.
+pub const SPEAKER_PHRASES: [&str; 6] = [
+    "Hoy es un día tranquilo y leo estas palabras sin prisa.",
+    "Pips, abre el proyecto y dime qué ha cambiado desde ayer.",
+    "El tren de las nueve llega a la estación con diez minutos de retraso.",
+    "Me gusta el café con un poco de leche y sin azúcar.",
+    "Siguiente diapositiva, por favor, y luego vuelve a la anterior.",
+    "Mañana revisaremos el presupuesto con el equipo de diseño.",
+];
+
+/// Fewest samples for a profile.
+pub const SPEAKER_MIN_SAMPLES: usize = 3;
+
+/// Answer of [`Command::Speaker`] (JSON in `Response::text`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SpeakerReport {
+    /// `[speaker] check`.
+    pub check: bool,
+    /// `[speaker] min_score` (percent).
+    pub min_score: u8,
+    /// The speaker model is loaded in `pando-stt`.
+    pub ready: bool,
+    /// Why it is not (empty when ready).
+    #[serde(default)]
+    pub why: String,
+    /// Samples of the stored profile (`None` = no profile).
+    pub profile: Option<u32>,
+    /// When the profile was recorded.
+    #[serde(default)]
+    pub created: String,
+    /// Enrolment samples recorded and not saved yet.
+    pub pending: usize,
+    /// Similarity of the sample just recorded to the profile (percent).
+    pub score: Option<i32>,
+    /// What happened, for people.
+    pub message: String,
 }
 
 impl Command {
@@ -103,6 +149,7 @@ impl Command {
             Command::PandoFolder { .. } => "pando_folder",
             Command::PandoModels => "pando_models",
             Command::Presentation { .. } => "presentation",
+            Command::Speaker { .. } => "speaker",
         }
     }
 }
@@ -344,6 +391,9 @@ pub struct State {
     /// Presentation mode: `off`, `on`, `on (keys unavailable: …)`.
     #[serde(default)]
     pub presentation: String,
+    /// Voice profile and speaker check, e.g. `on (profile of 6 samples, min 50 %)`.
+    #[serde(default)]
+    pub speaker: String,
 }
 
 /// One response line.
@@ -536,6 +586,7 @@ mod tests {
             pando_folder: "work (/srv/work)".to_owned(),
             agent: "off".to_owned(),
             presentation: "off".to_owned(),
+            speaker: "off".to_owned(),
         }
     }
 

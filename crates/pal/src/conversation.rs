@@ -1269,7 +1269,10 @@ impl Controller {
                 }
             }
             VoiceEvent::Partial(p) => tracing::debug!(partial = %p, "partial transcript"),
-            VoiceEvent::MicLevel(_) | VoiceEvent::SpeechLevel(_) => {}
+            VoiceEvent::MicLevel(_)
+            | VoiceEvent::SpeechLevel(_)
+            | VoiceEvent::Speaker(_)
+            | VoiceEvent::NotRecognised { .. } => {}
         }
     }
 

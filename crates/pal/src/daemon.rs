@@ -57,6 +57,12 @@ enum Input {
     Ipc(Command, oneshot::Sender<Response>),
     Tray(TrayEvent),
     Voice(VoiceEvent),
+    /// A voice sample for `pal speaker sample|test` (`test`: compare only).
+    Sampled {
+        test: bool,
+        result: Result<Vec<f32>, String>,
+        reply: oneshot::Sender<Response>,
+    },
     Reply {
         turn: u64,
         ev: ReplyEvent,
@@ -85,6 +91,7 @@ enum VoiceCmd {
     Stop,
     Speak(String, u64),
     StopSpeaking,
+    Sample(oneshot::Sender<Result<Vec<f32>, String>>),
 }
 
 /// Commands for the Pando task (executed in order).
@@ -150,6 +157,14 @@ struct Core {
     presentation: bool,
     /// Started on the first `presentation on`; `Err` = why keys cannot be sent.
     keys: Option<Result<crate::keys::KeySender, String>>,
+    /// Stored voice profile (or why it cannot be read).
+    speaker_profile: Result<Option<crate::speaker::Profile>, String>,
+    /// Why the speaker model is not loaded; empty = loaded.
+    speaker_model: String,
+    /// Enrolment samples not saved yet.
+    enrol: Vec<Vec<f32>>,
+    /// The director's own input, for results that arrive later (voice samples).
+    inputs: Option<mpsc::UnboundedSender<Input>>,
 }
 
 impl Core {
@@ -178,7 +193,169 @@ impl Core {
             notice: None,
             presentation: false,
             keys: None,
+            speaker_profile: crate::speaker::profile_path()
+                .map_or(Ok(None), |p| crate::speaker::load(&p)),
+            speaker_model: "voice not started".to_owned(),
+            enrol: Vec::new(),
+            inputs: None,
         }
+    }
+
+    fn profile(&self) -> Option<&crate::speaker::Profile> {
+        self.speaker_profile.as_ref().ok().and_then(Option::as_ref)
+    }
+
+    /// Sends the live voice settings (wake phrases, commands, speaker gate) to the engine.
+    fn retune(&self) {
+        self.voice(VoiceCmd::Tune(services::voice_tuning(
+            &self.config,
+            self.presentation,
+            self.profile(),
+        )));
+    }
+
+    fn speaker_report(&self, message: String, score: Option<f32>) -> pal_ipc::SpeakerReport {
+        pal_ipc::SpeakerReport {
+            check: self.config.speaker.check,
+            min_score: self.config.speaker.min_score,
+            ready: self.speaker_model.is_empty(),
+            why: self.speaker_model.clone(),
+            profile: self.profile().map(|p| p.samples),
+            created: self
+                .profile()
+                .map(|p| p.created.clone())
+                .unwrap_or_default(),
+            pending: self.enrol.len(),
+            score: score.map(|s| (s * 100.0).round() as i32),
+            message,
+        }
+    }
+
+    fn speaker_response(&self, message: String, score: Option<f32>) -> Response {
+        match serde_json::to_string(&self.speaker_report(message, score)) {
+            Ok(text) => Response::text(text),
+            Err(e) => Response::err(e.to_string()),
+        }
+    }
+
+    /// `pal speaker <op>` / the settings' voice profile.
+    fn speaker_command(&mut self, op: &str, reply: oneshot::Sender<Response>) {
+        let path = crate::speaker::profile_path();
+        let resp = match op {
+            "status" => self.speaker_response(String::new(), None),
+            "sample" | "test" => {
+                if op == "test" && self.profile().is_none() {
+                    let _ = reply.send(Response::err("there is no voice profile to test"));
+                    return;
+                }
+                let (tx, rx) = oneshot::channel();
+                if !self.voice(VoiceCmd::Sample(tx)) {
+                    let _ = reply.send(Response::err("voice is off in this daemon"));
+                    return;
+                }
+                let Some(inputs) = self.inputs.clone() else {
+                    let _ = reply.send(Response::err("daemon not ready"));
+                    return;
+                };
+                let test = op == "test";
+                tokio::spawn(async move {
+                    let result = rx
+                        .await
+                        .unwrap_or_else(|_| Err("voice engine stopped".to_owned()));
+                    let _ = inputs.send(Input::Sampled {
+                        test,
+                        result,
+                        reply,
+                    });
+                });
+                return;
+            }
+            "save" => {
+                if self.enrol.len() < pal_ipc::SPEAKER_MIN_SAMPLES {
+                    Response::err(format!(
+                        "record at least {} samples first ({} so far)",
+                        pal_ipc::SPEAKER_MIN_SAMPLES,
+                        self.enrol.len()
+                    ))
+                } else {
+                    match (
+                        crate::speaker::Profile::from_samples(&self.enrol, services::local_stamp()),
+                        path,
+                    ) {
+                        (Some(p), Some(path)) => match crate::speaker::save(&path, &p) {
+                            Ok(()) => {
+                                services::audit(&format!(
+                                    "voice profile saved ({} samples)",
+                                    p.samples
+                                ));
+                                info!(samples = p.samples, "voice profile saved");
+                                self.speaker_profile = Ok(Some(p));
+                                self.enrol.clear();
+                                self.retune();
+                                self.speaker_response("Voice profile saved.".into(), None)
+                            }
+                            Err(e) => Response::err(e),
+                        },
+                        (None, _) => Response::err("the samples cannot be averaged"),
+                        (_, None) => Response::err("no data directory"),
+                    }
+                }
+            }
+            "discard" => {
+                self.enrol.clear();
+                self.speaker_response("Samples discarded.".into(), None)
+            }
+            "forget" => match path.map_or(Ok(false), |p| crate::speaker::forget(&p)) {
+                Ok(had) => {
+                    self.speaker_profile = Ok(None);
+                    self.enrol.clear();
+                    self.retune();
+                    if had {
+                        services::audit("voice profile deleted");
+                    }
+                    self.speaker_response(
+                        if had {
+                            "Voice profile deleted.".into()
+                        } else {
+                            "There was no voice profile.".into()
+                        },
+                        None,
+                    )
+                }
+                Err(e) => Response::err(e),
+            },
+            other => Response::err(format!(
+                "unknown speaker operation {other:?} (status, sample, save, discard, test, forget)"
+            )),
+        };
+        let _ = reply.send(resp);
+    }
+
+    fn on_sampled(
+        &mut self,
+        test: bool,
+        result: Result<Vec<f32>, String>,
+        reply: oneshot::Sender<Response>,
+    ) {
+        let resp = match result {
+            Err(e) => Response::err(e),
+            Ok(v) => {
+                let score = self.profile().and_then(|p| p.score(&v));
+                let min = f32::from(self.config.speaker.min_score) / 100.0;
+                let message = if test {
+                    match score {
+                        Some(s) if s >= min => "Recognised: this is your voice.".to_owned(),
+                        Some(_) => "Not recognised: below the minimum score.".to_owned(),
+                        None => "The profile was made with another model.".to_owned(),
+                    }
+                } else {
+                    self.enrol.push(v);
+                    format!("Sample {} recorded.", self.enrol.len())
+                };
+                self.speaker_response(message, score)
+            }
+        };
+        let _ = reply.send(resp);
     }
 
     /// Presentation mode on/off: command phrases in the voice engine, keys ready, answers
@@ -192,7 +369,7 @@ impl Core {
             }
         }
         self.conv.set_presentation(on);
-        self.voice(VoiceCmd::Tune(services::voice_tuning(&self.config, on)));
+        self.retune();
         services::audit(&format!("presentation {}", if on { "on" } else { "off" }));
         info!(on, "presentation mode");
     }
@@ -274,6 +451,11 @@ impl Core {
             decision: self.conv.decision_label(),
             agent: self.conv.agent_label(),
             presentation: self.presentation_label(),
+            speaker: crate::speaker::label(
+                &self.config,
+                &self.speaker_profile,
+                &self.speaker_model,
+            ),
         }
     }
 
@@ -405,6 +587,20 @@ impl Core {
         match ev {
             VoiceEvent::MicLevel(l) => self.set_levels((l, self.levels.1)),
             VoiceEvent::SpeechLevel(l) => self.set_levels((self.levels.0, l)),
+            VoiceEvent::Speaker(r) => {
+                match &r {
+                    Ok(()) => info!("speaker model loaded"),
+                    Err(e) => info!("speaker check unavailable: {e}"),
+                }
+                self.speaker_model = r.err().unwrap_or_default();
+            }
+            VoiceEvent::NotRecognised { text, score } => {
+                info!(?score, "voice not recognised: {text}");
+                services::audit(&format!(
+                    "ignored \"{text}\": voice not recognised (score {})",
+                    score.map_or("n/a".to_owned(), |s| format!("{:.0} %", s * 100.0))
+                ));
+            }
             other => {
                 if !matches!(other, VoiceEvent::Partial(_)) {
                     info!(event = ?other, "voice");
@@ -510,6 +706,7 @@ impl Core {
                     let _ = reply.send(resp);
                 });
             }
+            Command::Speaker { op } => self.speaker_command(op.trim(), reply),
             Command::Memory { op, key } => {
                 let resp = match self.conv.memory_command(&op, key.as_deref()) {
                     Ok(text) => Response::text(text),
@@ -579,6 +776,7 @@ impl Core {
             Command::Say { .. }
             | Command::Ask { .. }
             | Command::Memory { .. }
+            | Command::Speaker { .. }
             | Command::PandoFolder { .. }
             | Command::PandoModels
             | Command::ReloadConfig => {
@@ -614,11 +812,10 @@ impl Core {
             self.config.voice.copy_live(&new.voice);
             self.config.assistant_name.clone_from(&new.assistant_name);
             self.conv.set_follow_up(services::follow_up(&self.config));
-            self.voice(VoiceCmd::Tune(services::voice_tuning(
-                &self.config,
-                self.presentation,
-            )));
         }
+        self.config.speaker.check = new.speaker.check;
+        self.config.speaker.min_score = new.speaker.min_score;
+        self.retune();
         self.config.presentation = new.presentation.clone();
         if plan.agent {
             self.config.agent = new.agent.clone();
@@ -985,6 +1182,7 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     let mut core = Core::new(config, config_path, overlay, conv);
     core.voice_tx = voice_tx;
     core.pando_tx = Some(pando_tx);
+    core.inputs = Some(tx.clone());
     let tray_tx = tx.clone();
     let tray = tray::spawn(
         core.tray_model(),
@@ -1073,6 +1271,13 @@ fn start_voice(
                 VoiceCmd::Stop => handle.stop_listening().await,
                 VoiceCmd::Speak(text, id) => handle.speak(text, id).await,
                 VoiceCmd::StopSpeaking => handle.stop_speaking().await,
+                VoiceCmd::Sample(tx) => {
+                    // Its own task: a sample lasts seconds and must not hold other commands.
+                    let h = handle.clone();
+                    tokio::spawn(async move {
+                        let _ = tx.send(h.sample().await);
+                    });
+                }
             }
         }
         handle.shutdown().await;
@@ -1478,6 +1683,7 @@ async fn director_loop(
                     Input::Tracker(ev) => core.on_tracker(ev),
                     Input::Ipc(cmd, reply) => core.submit(cmd, reply),
                     Input::Voice(ev) => core.on_voice(ev),
+                    Input::Sampled { test, result, reply } => core.on_sampled(test, result, reply),
                     Input::Reply { turn, ev } => core.converse(Event::Reply { turn, ev }),
                     Input::AskFailed { turn, offline, error } => {
                         core.converse(Event::AskFailed { turn, offline, error });
@@ -1946,6 +2152,50 @@ mod tests {
         assert!(!r.ok);
         drop(tx);
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn speaker_commands_without_voice_or_samples() {
+        let mut c = core();
+        // Profiles on disk are left alone: no save / forget here.
+        c.speaker_profile = Ok(None);
+        let ask = |c: &mut Core, op: &str| {
+            let (tx, mut rx) = oneshot::channel();
+            c.submit(Command::Speaker { op: op.into() }, tx);
+            rx.try_recv().unwrap_or_else(|e| panic!("{op}: {e}"))
+        };
+        let r = ask(&mut c, "status");
+        let rep: pal_ipc::SpeakerReport =
+            serde_json::from_str(r.text.as_deref().unwrap_or_default()).unwrap_or_default();
+        assert_eq!((rep.profile, rep.pending, rep.check), (None, 0, false));
+        assert!(!ask(&mut c, "save").ok, "needs samples");
+        assert!(!ask(&mut c, "test").ok, "needs a profile");
+        assert!(!ask(&mut c, "sample").ok, "voice is off in tests");
+        assert!(!ask(&mut c, "nope").ok);
+        // A sample counts towards the enrolment; a test compares with the profile.
+        let (tx, mut rx) = oneshot::channel();
+        c.on_sampled(false, Ok(vec![1.0, 0.0]), tx);
+        assert!(rx.try_recv().is_ok_and(|r| r.ok));
+        assert_eq!(c.enrol.len(), 1);
+        c.speaker_profile = Ok(crate::speaker::Profile::from_samples(
+            &[vec![1.0, 0.0]],
+            "hoy".into(),
+        ));
+        let (tx, mut rx) = oneshot::channel();
+        c.on_sampled(true, Ok(vec![0.6, 0.8]), tx);
+        let r = rx.try_recv().unwrap_or_else(|e| panic!("{e}"));
+        let rep: pal_ipc::SpeakerReport =
+            serde_json::from_str(r.text.as_deref().unwrap_or_default()).unwrap_or_default();
+        assert_eq!(rep.score, Some(60));
+        assert!(rep.message.starts_with("Recognised"), "{}", rep.message);
+        assert_eq!(c.enrol.len(), 1, "a test is not an enrolment sample");
+        assert!(ask(&mut c, "discard").ok);
+        assert!(c.enrol.is_empty());
+        assert!(
+            c.snapshot()
+                .speaker
+                .starts_with("off; profile of 1 samples")
+        );
     }
 
     #[test]

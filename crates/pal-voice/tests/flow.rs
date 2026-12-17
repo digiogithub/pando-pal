@@ -4,7 +4,10 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pal_voice::{Backoff, FakeAudio, Role, VoiceConfig, VoiceEvent, VoiceHandle, spawn_with};
+use pal_voice::{
+    Backoff, FakeAudio, Role, SpeakerGate, VoiceConfig, VoiceEvent, VoiceHandle, similarity,
+    spawn_with, voiceprint,
+};
 use tokio::sync::mpsc::Receiver;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_fake-worker");
@@ -370,4 +373,112 @@ async fn missing_worker_binary_is_an_error() {
     let mut c = cfg(&["stt"], &["tts"]);
     c.tts_worker = "/nonexistent/pando-tts".into();
     assert!(spawn_with(c, Box::new(FakeAudio::new())).is_err());
+}
+
+// ---- speaker check (protocol v3) ------------------------------------------------------
+
+/// An existing file stands in for the speaker model (the fake worker never reads it).
+fn with_speaker(mut c: VoiceConfig, voiceprint: Option<Vec<f32>>) -> VoiceConfig {
+    c.speaker_model = Some(FAKE.into());
+    c.tuning.speaker = voiceprint.map(|v| SpeakerGate {
+        voiceprint: v,
+        threshold: 0.5,
+    });
+    c
+}
+
+#[tokio::test]
+async fn a_v2_worker_keeps_working_without_speaker_checks() {
+    let c = with_speaker(cfg(&["stt", "--only-v2"], &["tts"]), None);
+    let (h, mut rx, _a) = start(c);
+    let seen = until(&mut rx, |e| matches!(e, VoiceEvent::Speaker(_))).await;
+    assert!(
+        matches!(seen.last(), Some(VoiceEvent::Speaker(Err(why))) if why.contains("v2")),
+        "{seen:?}"
+    );
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn only_the_enrolled_voice_wakes_pal() {
+    // Same voice: wakes.
+    let c = with_speaker(wake_cfg("Hola Pips.", "hola"), Some(vec![1.0, 0.0]));
+    let (h, mut rx, audio) = start(c);
+    until(&mut rx, |e| *e == VoiceEvent::Speaker(Ok(()))).await;
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    push(&audio, 40, 20);
+    until(&mut rx, |e| *e == VoiceEvent::Wake).await;
+    h.shutdown().await;
+
+    // Another voice (orthogonal vector): reported, never wakes.
+    let c = with_speaker(wake_cfg("Hola Pips.", "hola"), Some(vec![0.0, 1.0]));
+    let (h, mut rx, audio) = start(c);
+    until(&mut rx, |e| *e == VoiceEvent::Speaker(Ok(()))).await;
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    push(&audio, 40, 20);
+    let seen = until(&mut rx, |e| matches!(e, VoiceEvent::NotRecognised { .. })).await;
+    assert!(
+        matches!(seen.last(), Some(VoiceEvent::NotRecognised { score: Some(s), .. }) if s.abs() < 0.01),
+        "{seen:?}"
+    );
+    assert!(!seen.contains(&VoiceEvent::Wake));
+    quiet(&mut rx).await;
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn without_the_speaker_model_the_gate_fails_closed() {
+    let mut c = wake_cfg("Hola Pips.", "hola");
+    c.tuning.speaker = Some(SpeakerGate {
+        voiceprint: vec![1.0, 0.0],
+        threshold: 0.5,
+    });
+    let (h, mut rx, audio) = start(c);
+    until(&mut rx, |e| *e == VoiceEvent::Ready).await;
+    push(&audio, 40, 20);
+    let seen = until(&mut rx, |e| matches!(e, VoiceEvent::NotRecognised { .. })).await;
+    assert!(
+        matches!(
+            seen.last(),
+            Some(VoiceEvent::NotRecognised { score: None, .. })
+        ),
+        "{seen:?}"
+    );
+    h.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_voice_sample_returns_its_embedding() {
+    let c = with_speaker(cfg(&["stt", "--embed", "0.6,0.8"], &["tts"]), None);
+    let (h, mut rx, audio) = start(c);
+    until(&mut rx, |e| *e == VoiceEvent::Speaker(Ok(()))).await;
+    // Too short.
+    let hh = h.clone();
+    let short = tokio::spawn(async move { hh.sample().await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    push(&audio, 30, 70);
+    let r = short.await.unwrap_or_else(|e| panic!("{e}"));
+    assert!(matches!(&r, Err(why) if why.contains("too short")), "{r:?}");
+    // A sentence.
+    let hh = h.clone();
+    let ok = tokio::spawn(async move { hh.sample().await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    push(&audio, 100, 70);
+    let r = ok.await.unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r, Ok(vec![0.6, 0.8]));
+    // Nothing more: the microphone is closed again (no wake phrase, no commands).
+    assert!(!audio.is_capturing());
+    h.shutdown().await;
+}
+
+#[test]
+fn voiceprint_is_the_normalised_mean() {
+    let v = voiceprint(&[vec![1.0, 0.0], vec![0.0, 1.0]]).unwrap_or_default();
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    assert!((v[0] - s).abs() < 1e-6 && (v[1] - s).abs() < 1e-6, "{v:?}");
+    assert_eq!(voiceprint(&[vec![1.0], vec![1.0, 0.0]]), None);
+    assert_eq!(voiceprint(&[]), None);
+    assert_eq!(similarity(&[1.0, 0.0], &[0.6, 0.8]), Some(0.6));
+    assert_eq!(similarity(&[1.0], &[0.6, 0.8]), None);
 }

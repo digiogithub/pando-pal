@@ -15,6 +15,7 @@ mod reload;
 mod scene;
 mod services;
 mod settings;
+mod speaker;
 mod tray;
 
 use std::process::ExitCode;
@@ -121,6 +122,12 @@ enum Cmd {
         #[command(subcommand)]
         op: MemoryOp,
     },
+    /// Voice profile: only your voice may use the wake phrase and the presentation
+    /// commands (with `[speaker] check = true`).
+    Speaker {
+        #[command(subcommand)]
+        op: Option<SpeakerOp>,
+    },
     /// Start `pal daemon` at login (per user: ~/.config/autostart/pando-pal.desktop).
     Autostart {
         #[command(subcommand)]
@@ -149,6 +156,18 @@ enum FolderOp {
     },
     /// Stop Pal's Pando and use one that is already running.
     Off,
+}
+
+#[derive(Debug, Subcommand)]
+enum SpeakerOp {
+    /// Profile, model and check state. The default.
+    Status,
+    /// Record the profile: read 6 sentences aloud, one per Enter.
+    Enroll,
+    /// Say one sentence and see whether Pal recognises your voice.
+    Test,
+    /// Delete the profile.
+    Forget,
 }
 
 #[derive(Debug, Subcommand)]
@@ -210,6 +229,9 @@ fn client(cmd: Command, json: bool) -> ExitCode {
                     if !s.presentation.is_empty() && s.presentation != "off" {
                         println!("  present    {}", s.presentation);
                     }
+                    if !s.speaker.is_empty() {
+                        println!("  speaker    {}", s.speaker);
+                    }
                     println!("  talk       {}", s.conversation);
                     if !s.last_transcript.is_empty() {
                         println!("  heard      {:?}", s.last_transcript);
@@ -236,6 +258,102 @@ fn client(cmd: Command, json: bool) -> ExitCode {
             eprintln!("pal: {e}");
             ExitCode::from(e.exit_code())
         }
+    }
+}
+
+/// One `speaker` request; the report, or the exit code of the failure.
+fn speaker_op(op: &str) -> Result<pal_ipc::SpeakerReport, ExitCode> {
+    match client::send(Command::Speaker { op: op.to_owned() }) {
+        Ok(resp) if resp.ok => serde_json::from_str(resp.text.as_deref().unwrap_or_default())
+            .map_err(|e| {
+                eprintln!("pal: {e}");
+                ExitCode::from(4)
+            }),
+        Ok(resp) => {
+            eprintln!("pal: {}", resp.error.unwrap_or_default());
+            Err(ExitCode::from(5))
+        }
+        Err(e) => {
+            eprintln!("pal: {e}");
+            Err(ExitCode::from(e.exit_code()))
+        }
+    }
+}
+
+fn print_speaker(r: &pal_ipc::SpeakerReport) {
+    if !r.message.is_empty() {
+        println!("{}", r.message);
+    }
+    if let Some(score) = r.score {
+        println!("  score      {score} % (min {} %)", r.min_score);
+    }
+}
+
+/// `pal speaker …`.
+fn speaker_cli(op: SpeakerOp) -> ExitCode {
+    let run = || -> Result<(), ExitCode> {
+        match op {
+            SpeakerOp::Status => {
+                let r = speaker_op("status")?;
+                println!("  check      {}", if r.check { "on" } else { "off" });
+                println!("  min score  {} %", r.min_score);
+                match r.profile {
+                    Some(n) => println!("  profile    {n} samples ({})", r.created),
+                    None => println!("  profile    none (pal speaker enroll)"),
+                }
+                if r.ready {
+                    println!("  model      loaded");
+                } else {
+                    println!("  model      unavailable: {}", r.why);
+                }
+                if r.pending > 0 {
+                    println!("  pending    {} samples not saved", r.pending);
+                }
+            }
+            SpeakerOp::Enroll => {
+                let r = speaker_op("discard")?;
+                if !r.ready {
+                    eprintln!("pal: speaker check unavailable: {}", r.why);
+                    return Err(ExitCode::from(5));
+                }
+                println!(
+                    "Read each sentence aloud in your normal voice, at your usual distance from the microphone."
+                );
+                let total = pal_ipc::SPEAKER_PHRASES.len();
+                for (i, phrase) in pal_ipc::SPEAKER_PHRASES.iter().enumerate() {
+                    loop {
+                        println!("\n{}/{total}: «{phrase}»", i + 1);
+                        print!("Press Enter, then read it… ");
+                        let _ = std::io::Write::flush(&mut std::io::stdout());
+                        let mut line = String::new();
+                        if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+                            let _ = speaker_op("discard");
+                            return Err(ExitCode::from(1));
+                        }
+                        println!("listening");
+                        match speaker_op("sample") {
+                            Ok(r) => {
+                                print_speaker(&r);
+                                break;
+                            }
+                            Err(_) => println!("Again."),
+                        }
+                    }
+                }
+                print_speaker(&speaker_op("save")?);
+                println!("Turn the check on with [speaker] check = true (or in Settings → Voice).");
+            }
+            SpeakerOp::Test => {
+                println!("Say a sentence…");
+                print_speaker(&speaker_op("test")?);
+            }
+            SpeakerOp::Forget => print_speaker(&speaker_op("forget")?),
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(code) => code,
     }
 }
 
@@ -448,6 +566,7 @@ fn main() -> ExitCode {
                 false,
             )
         }
+        Cmd::Speaker { op } => speaker_cli(op.unwrap_or(SpeakerOp::Status)),
         Cmd::Settings => match settings::spawn() {
             Ok(_) => ExitCode::SUCCESS,
             Err(e) => {

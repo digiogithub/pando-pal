@@ -28,6 +28,8 @@ pub struct ReloadPlan {
     pub folders: bool,
     /// `[agent]` changed (live: read at the start of every turn).
     pub agent: bool,
+    /// `[speaker] check` or `min_score` changed (live: new voice tuning).
+    pub speaker: bool,
     /// Changed fields that only apply after a daemon restart.
     pub restart: Vec<&'static str>,
 }
@@ -52,8 +54,13 @@ impl ReloadPlan {
             },
             folders: old.pando_serve.folders != new.pando_serve.folders,
             agent: old.agent != new.agent,
+            speaker: old.speaker.check != new.speaker.check
+                || old.speaker.min_score != new.speaker.min_score,
             restart: Vec::new(),
         };
+        if old.speaker.model != new.speaker.model {
+            plan.restart.push("speaker model");
+        }
         if old.voice.needs_restart(&new.voice) {
             plan.restart.push("voice");
         }
@@ -77,6 +84,7 @@ impl ReloadPlan {
         probe.pando_serve = old.pando_serve.clone();
         probe.agent = old.agent.clone();
         probe.presentation = old.presentation.clone();
+        probe.speaker = old.speaker.clone();
         probe.hotkey_help.clone_from(&old.hotkey_help);
         if probe != *old {
             plan.restart.push("other settings");
@@ -107,6 +115,9 @@ impl ReloadPlan {
         }
         if self.agent {
             applied.push("agent");
+        }
+        if self.speaker {
+            applied.push("speaker check");
         }
         if let Some(on) = self.logging {
             applied.push(if on {

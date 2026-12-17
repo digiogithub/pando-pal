@@ -12,7 +12,7 @@ use cosmic::iced::{Alignment, Length, Subscription};
 use cosmic::widget::{self, nav_bar, settings};
 use cosmic::{ApplicationExt as _, Element, executor};
 use pal_config::{Colour, Config};
-use pal_ipc::{Command, ModelChoice, Response, State, client};
+use pal_ipc::{Command, ModelChoice, Response, SPEAKER_PHRASES, SpeakerReport, State, client};
 
 use crate::model::{
     self, DEFAULT_EXPORT, EOS_MAX_MS, EOS_MIN_MS, EOS_STEP_MS, Form, LANGUAGES, MemoryView,
@@ -30,6 +30,7 @@ pub enum Page {
     Pando,
     Context,
     Agent,
+    Speaker,
     Presentation,
     Memory,
     Hotkey,
@@ -37,12 +38,13 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 10] = [
         Page::Appearance,
         Page::Voice,
         Page::Pando,
         Page::Context,
         Page::Agent,
+        Page::Speaker,
         Page::Presentation,
         Page::Memory,
         Page::Hotkey,
@@ -56,6 +58,7 @@ impl Page {
             Page::Pando => "Pando",
             Page::Context => "Context",
             Page::Agent => "Agent",
+            Page::Speaker => "Voice profile",
             Page::Presentation => "Presentation",
             Page::Memory => "Memory",
             Page::Hotkey => "Hotkey",
@@ -70,6 +73,7 @@ impl Page {
             Page::Pando => "network-server-symbolic",
             Page::Context => "view-reveal-symbolic",
             Page::Agent => "system-run-symbolic",
+            Page::Speaker => "avatar-default-symbolic",
             Page::Presentation => "x-office-presentation-symbolic",
             Page::Memory => "drive-harddisk-symbolic",
             Page::Hotkey => "input-keyboard-symbolic",
@@ -126,6 +130,13 @@ pub enum Message {
     NewPresentationApp(String),
     AddPresentationApp,
     RemovePresentationApp(usize),
+    SpeakerCheck(bool),
+    SpeakerMinScore(f64),
+    /// A `speaker` IPC operation.
+    SpeakerOp(&'static str),
+    SpeakerAnswer(&'static str, Result<SpeakerReport, String>),
+    EnrolStart,
+    EnrolCancel,
     Save,
     Revert,
     Saved(Result<String, String>),
@@ -162,6 +173,14 @@ pub struct App {
     folder_path: String,
     new_app: String,
     new_presentation_app: String,
+    /// Last `speaker status` (or why it failed).
+    speaker: Option<Result<SpeakerReport, String>>,
+    /// Phrase being recorded while enrolling.
+    enrol_step: Option<usize>,
+    /// A sample is being recorded or an operation is running.
+    speaker_busy: bool,
+    /// Result of the last operation.
+    speaker_note: String,
     export_path: String,
     /// Result of the last action (save, forget, export, copy).
     notice: Option<String>,
@@ -193,6 +212,21 @@ where
 
 fn ipc(cmd: Command) -> Result<Response, String> {
     client::send(cmd).map_err(|e| e.to_string())
+}
+
+/// `speaker <op>` over IPC on the blocking pool (a sample takes seconds).
+fn speaker_op(op: &'static str) -> Task<Message> {
+    blocking(
+        move || {
+            let resp = ipc(Command::Speaker { op: op.to_owned() })?;
+            if !resp.ok {
+                return Err(resp.error.unwrap_or_else(|| "refused".into()));
+            }
+            serde_json::from_str::<SpeakerReport>(resp.text.as_deref().unwrap_or_default())
+                .map_err(|e| e.to_string())
+        },
+        move |r| Message::SpeakerAnswer(op, r),
+    )
 }
 
 fn preview_handle(c: Colour) -> widget::image::Handle {
@@ -723,6 +757,176 @@ impl App {
         .into()
     }
 
+    fn on_speaker_answer(
+        &mut self,
+        op: &'static str,
+        r: Result<SpeakerReport, String>,
+    ) -> Task<Message> {
+        if op == "sample" || op == "test" {
+            self.speaker_busy = false;
+        }
+        match r {
+            Err(e) => {
+                tracing::info!(op, "speaker: {e}");
+                self.speaker_note = if op == "sample" {
+                    format!("{e}. Try this sentence again.")
+                } else {
+                    e
+                };
+                if op == "status" {
+                    self.speaker = Some(Err(self.speaker_note.clone()));
+                }
+                Task::none()
+            }
+            Ok(rep) => {
+                if !rep.message.is_empty() {
+                    self.speaker_note = match rep.score {
+                        Some(s) if op == "test" => {
+                            format!("{} Score {s} % (minimum {} %).", rep.message, rep.min_score)
+                        }
+                        _ => rep.message.clone(),
+                    };
+                }
+                self.speaker = Some(Ok(rep));
+                match (op, self.enrol_step) {
+                    ("sample", Some(step)) => {
+                        let next = step + 1;
+                        if next >= SPEAKER_PHRASES.len() {
+                            self.enrol_step = None;
+                            return speaker_op("save");
+                        }
+                        self.enrol_step = Some(next);
+                        Task::none()
+                    }
+                    ("save" | "forget", _) => Self::refresh_status(),
+                    _ => Task::none(),
+                }
+            }
+        }
+    }
+
+    fn page_speaker(&self) -> Element<'_, Message> {
+        let report = self.speaker.as_ref().and_then(|r| r.as_ref().ok());
+        let has_profile = report.is_some_and(|r| r.profile.is_some());
+        let profile_text = match &self.speaker {
+            None => "Loading…".to_owned(),
+            Some(Err(e)) => e.clone(),
+            Some(Ok(r)) => match r.profile {
+                Some(n) => format!("Recorded {} ({n} sentences)", r.created),
+                None => "No voice profile yet".to_owned(),
+            },
+        };
+        let model_text = match report {
+            Some(r) if r.ready => "Loaded in pando-stt".to_owned(),
+            Some(r) => format!("Unavailable: {}", r.why),
+            None => "Unknown".to_owned(),
+        };
+        let mut profile = settings::section()
+            .title("Your voice")
+            .add(settings::item("Profile", widget::text::body(profile_text)))
+            .add(settings::item(
+                "Speaker model",
+                widget::text::caption(model_text),
+            ));
+        let ready = report.is_some_and(|r| r.ready);
+        let busy = self.speaker_busy;
+        let on = |enabled: bool, m: Message| enabled.then_some(m);
+        profile = profile.add(settings::item_row(vec![
+            widget::button::suggested(if has_profile {
+                "Record again"
+            } else {
+                "Record profile"
+            })
+            .on_press_maybe(on(
+                ready && !busy && self.enrol_step.is_none(),
+                Message::EnrolStart,
+            ))
+            .into(),
+            widget::button::standard("Test my voice")
+                .on_press_maybe(on(
+                    ready && has_profile && !busy && self.enrol_step.is_none(),
+                    Message::SpeakerOp("test"),
+                ))
+                .into(),
+            widget::button::destructive("Delete profile")
+                .on_press_maybe(on(
+                    has_profile && !busy && self.enrol_step.is_none(),
+                    Message::SpeakerOp("forget"),
+                ))
+                .into(),
+        ]));
+        let mut children: Vec<Element<'_, Message>> = vec![profile.into()];
+        if let Some(step) = self.enrol_step {
+            let phrase = SPEAKER_PHRASES.get(step).copied().unwrap_or_default();
+            let enrol = settings::section()
+                .title(format!(
+                    "Recording: sentence {} of {}",
+                    step + 1,
+                    SPEAKER_PHRASES.len()
+                ))
+                .add(widget::text::title4(format!("«{phrase}»")))
+                .add(settings::item_row(vec![
+                    widget::button::suggested(if busy { "Listening…" } else { "Record" })
+                        .on_press_maybe(on(!busy, Message::SpeakerOp("sample")))
+                        .into(),
+                    widget::button::standard("Cancel")
+                        .on_press(Message::EnrolCancel)
+                        .into(),
+                ]));
+            children.push(enrol.into());
+            children.push(
+                widget::text::caption(
+                    "Press Record, then read the sentence in your normal voice at your usual \
+                     distance from the microphone. Pal stops listening when you pause.",
+                )
+                .into(),
+            );
+        }
+        if !self.speaker_note.is_empty() {
+            children.push(widget::text::body(self.speaker_note.clone()).into());
+        }
+        let mut check = settings::section().title("Only obey my voice").add(
+            settings::item::builder("Ignore other voices")
+                .description(
+                    "The wake phrase and the presentation commands count only in your voice. \
+                     A click on the character always works.",
+                )
+                .toggler(self.form.speaker_check, Message::SpeakerCheck),
+        );
+        check = check.add(settings::item(
+            format!("Minimum score {} %", self.form.speaker_min_score),
+            widget::slider(
+                f64::from(model::SPEAKER_MIN_SCORE_RANGE.0)
+                    ..=f64::from(model::SPEAKER_MIN_SCORE_RANGE.1),
+                f64::from(self.form.speaker_min_score),
+                Message::SpeakerMinScore,
+            )
+            .step(1.0)
+            .width(Length::Fixed(220.0)),
+        ));
+        children.push(check.into());
+        if self.form.speaker_check && !has_profile {
+            children.push(
+                widget::text::body(
+                    "Without a profile Pal ignores every wake phrase and command. Record one first.",
+                )
+                .into(),
+            );
+        }
+        children.push(
+            widget::text::caption(
+                "The profile stays on this computer (~/.local/share/pando-pal/speaker.json). \
+                 It tells your voice from other people's; it does not stop a recording or a \
+                 clone of your voice, which is why sensitive actions also need the confirm \
+                 phrase with a random word. Higher score: fewer strangers, more misses of your \
+                 own voice. Use \"Test my voice\" to tune it. The switch and the score apply \
+                 live when you save.",
+            )
+            .into(),
+        );
+        widget::column::with_children(children).spacing(12).into()
+    }
+
     fn page_memory(&self) -> Element<'_, Message> {
         let learning = settings::section().title("Learning").add(
             settings::item::builder("Learn from what I say")
@@ -939,6 +1143,10 @@ impl cosmic::Application for App {
             folder_path: String::new(),
             new_app: String::new(),
             new_presentation_app: String::new(),
+            speaker: None,
+            enrol_step: None,
+            speaker_busy: false,
+            speaker_note: String::new(),
             export_path: DEFAULT_EXPORT.to_owned(),
             notice: flags
                 .load_error
@@ -969,6 +1177,7 @@ impl cosmic::Application for App {
         self.nav.activate(id);
         match self.nav.active_data::<Page>() {
             Some(Page::Memory) => return Self::refresh_memory(),
+            Some(Page::Speaker) => return speaker_op("status"),
             Some(Page::Pando) if !matches!(self.pando_models, Some(Ok(_))) => {
                 return Self::refresh_models();
             }
@@ -1070,6 +1279,27 @@ impl cosmic::Application for App {
                 }
             }
             Message::RemovePresentationApp(i) => self.form.remove_presentation_app(i),
+            Message::SpeakerCheck(b) => self.form.speaker_check = b,
+            Message::SpeakerMinScore(v) => self.form.speaker_min_score = v.round() as u8,
+            Message::SpeakerOp(op) => {
+                if op == "sample" || op == "test" {
+                    self.speaker_busy = true;
+                    self.speaker_note = "Listening…".into();
+                }
+                return speaker_op(op);
+            }
+            Message::EnrolStart => {
+                self.enrol_step = Some(0);
+                self.speaker_note.clear();
+                return speaker_op("discard");
+            }
+            Message::EnrolCancel => {
+                self.enrol_step = None;
+                self.speaker_busy = false;
+                self.speaker_note = "Recording cancelled.".into();
+                return speaker_op("discard");
+            }
+            Message::SpeakerAnswer(op, r) => return self.on_speaker_answer(op, r),
             Message::Save => return self.save(),
             Message::Revert => {
                 self.form = Form::from_config(&self.saved);
@@ -1157,6 +1387,7 @@ impl cosmic::Application for App {
             Page::Pando => self.page_pando(),
             Page::Context => self.page_context(),
             Page::Agent => self.page_agent(),
+            Page::Speaker => self.page_speaker(),
             Page::Presentation => self.page_presentation(),
             Page::Memory => self.page_memory(),
             Page::Hotkey => self.page_hotkey(),

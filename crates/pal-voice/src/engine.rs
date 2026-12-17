@@ -10,6 +10,10 @@
 //!   `Transcribe`; when it begins with a phrase ([`crate::wake`]) the audio already captured
 //!   becomes the start of a normal listening stream. Off while Pal speaks (it would hear
 //!   itself).
+//! - speaker check (protocol v3, `Tuning::speaker`): the audio checked for a wake phrase is
+//!   also sent as `Embed`; a wake phrase or command counts only when the embedding matches
+//!   the enrolled voiceprint. Without a loaded speaker model they are ignored (fail closed).
+//!   [`crate::VoiceHandle::sample`] records one utterance and returns its embedding.
 //! - speaking: each sentence becomes `Synth { id, text, voice, lang, speed }`, answered with
 //!   `Pcm { id, sample_rate, samples }` chunks and `SynthDone { id }`. Stop sends `Cancel`
 //!   for every outstanding id and silences playback; late PCM of cancelled ids is dropped.
@@ -19,12 +23,12 @@ use std::time::{Duration, Instant};
 
 use audio::LevelMeter;
 use tokio::sync::{mpsc, oneshot};
-use voice_proto::{ErrorCode, FromWorker, Role, ToWorker};
+use voice_proto::{ErrorCode, FromWorker, Role, SPEAKER_VERSION, ToWorker};
 
 use crate::backend::AudioBackend;
 use crate::vad::Endpointer;
 use crate::worker::{WorkerHandle, WorkerNews, WorkerSpec, spawn_worker};
-use crate::{Cmd, Tuning, VoiceConfig, VoiceEvent, wake};
+use crate::{Cmd, Tuning, VoiceConfig, VoiceEvent, similarity, wake};
 
 /// Samples buffered before a streaming chunk is sent (750 ms at 16 kHz), as pando-assistant.
 const STREAM_CHUNK_SAMPLES: usize = 12_000;
@@ -48,6 +52,12 @@ const WAKE_GAP: Duration = Duration::from_millis(300);
 const WAKE_PATIENCE: Duration = Duration::from_secs(6);
 /// The microphone is ignored this long after Pal's own voice ends (echo, device latency).
 const ECHO_TAIL: Duration = Duration::from_millis(300);
+/// A voice sample waits this long for speech to start.
+const SAMPLE_PATIENCE: Duration = Duration::from_secs(8);
+/// Longest voice sample (10 s; the worker only uses the first 10 s anyway).
+const SAMPLE_MAX_SAMPLES: usize = 160_000;
+/// Shortest voice sample sent for an embedding (1 s).
+const SAMPLE_MIN_SAMPLES: usize = 16_000;
 
 enum Audio {
     Frame(u64, Vec<f32>),
@@ -75,6 +85,12 @@ struct Guard {
     check: Option<(u64, usize)>,
     /// This utterance does not start with a phrase: skip the rest of it.
     rejected: bool,
+    /// Request id of the speaker embedding of the checked audio.
+    embed: Option<u64>,
+    /// Transcript of the checked audio, waiting for the embedding.
+    text: Option<String>,
+    /// Similarity to the enrolment (`Some(None)`: the check could not run).
+    score: Option<Option<f32>>,
 }
 
 impl Guard {
@@ -84,6 +100,9 @@ impl Guard {
             buf: Vec::new(),
             check: None,
             rejected: false,
+            embed: None,
+            text: None,
+            score: None,
         }
     }
 
@@ -92,6 +111,9 @@ impl Guard {
         self.vad.reset();
         self.check = None;
         self.rejected = false;
+        self.embed = None;
+        self.text = None;
+        self.score = None;
         keep_last(&mut self.buf, PREROLL_SAMPLES);
     }
 }
@@ -99,6 +121,16 @@ impl Guard {
 fn keep_last(buf: &mut Vec<f32>, n: usize) {
     let extra = buf.len().saturating_sub(n);
     buf.drain(..extra);
+}
+
+/// Recording one utterance for its speaker embedding.
+struct Sampling {
+    reply: oneshot::Sender<Result<Vec<f32>, String>>,
+    buf: Vec<f32>,
+    endpointer: Endpointer,
+    waited: Duration,
+    /// Request id once the audio was sent.
+    embed: Option<u64>,
 }
 
 struct Item {
@@ -125,6 +157,13 @@ struct Engine {
     tts_ready: bool,
     stt_fatal: bool,
     tts_fatal: bool,
+    /// `pando-stt` has the speaker model loaded.
+    speaker_ready: bool,
+    /// A `LoadSpeaker` is waiting for its answer.
+    speaker_loading: bool,
+    /// Why speaker checks are unavailable.
+    speaker_why: String,
+    sample: Option<Sampling>,
     next_id: u64,
     audio_tx: mpsc::UnboundedSender<Audio>,
     listen: Option<Listen>,
@@ -184,6 +223,10 @@ pub(crate) fn start(
         tts_ready: false,
         stt_fatal: false,
         tts_fatal: false,
+        speaker_ready: false,
+        speaker_loading: false,
+        speaker_why: "speech recognition is not ready".into(),
+        sample: None,
         next_id: 1,
         audio_tx,
         listen: None,
@@ -231,6 +274,7 @@ impl Engine {
                     }
                     Some(Cmd::Speak { text, utterance }) => self.speak(&text, utterance),
                     Some(Cmd::StopSpeaking) => self.stop_speaking().await,
+                    Some(Cmd::Sample(reply)) => self.start_sample(reply),
                 },
                 Some(n) = news.recv() => self.on_news(n).await,
                 Some(a) = audio.recv() => self.on_audio(a).await,
@@ -274,11 +318,12 @@ impl Engine {
 
     async fn on_news(&mut self, n: WorkerNews) {
         match n {
-            WorkerNews::Ready(role) => {
+            WorkerNews::Ready(role, version) => {
                 match role {
                     Role::Stt => {
                         self.stt_ready = true;
                         self.flush_listen(false);
+                        self.load_speaker(version).await;
                     }
                     Role::Tts => {
                         self.tts_ready = true;
@@ -298,6 +343,12 @@ impl Engine {
                     Role::Stt => {
                         self.stt_ready = false;
                         self.stt_fatal |= fatal;
+                        self.speaker_ready = false;
+                        self.speaker_loading = false;
+                        self.speaker_why = "speech recognition stopped".into();
+                        if let Some(sm) = self.sample.take() {
+                            let _ = sm.reply.send(Err("speech recognition stopped".into()));
+                        }
                         self.guard.reset();
                         if fatal && self.listen.is_none() {
                             self.rest_mic();
@@ -335,8 +386,78 @@ impl Engine {
         }
     }
 
+    /// Loads the speaker model once `pando-stt` is ready, when it speaks v3.
+    async fn load_speaker(&mut self, version: u16) {
+        self.speaker_ready = false;
+        let why = match self.cfg.speaker_model.as_ref() {
+            None => Some("no speaker model configured".to_owned()),
+            Some(_) if version < SPEAKER_VERSION => Some(format!(
+                "pando-stt speaks protocol v{version}; speaker checks need v{SPEAKER_VERSION}"
+            )),
+            Some(p) if !p.is_file() => Some(format!("speaker model not found: {}", p.display())),
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            self.speaker_why.clone_from(&why);
+            self.emit(VoiceEvent::Speaker(Err(why))).await;
+            return;
+        }
+        if let (Some(stt), Some(p)) = (self.stt.as_ref(), self.cfg.speaker_model.as_ref()) {
+            self.speaker_loading = true;
+            self.speaker_why = "speaker model loading".into();
+            stt.send(ToWorker::LoadSpeaker {
+                model_path: p.display().to_string(),
+            });
+        }
+    }
+
     async fn on_stt(&mut self, m: FromWorker) {
         match m {
+            FromWorker::SpeakerReady { dim } => {
+                tracing::info!(dim, "speaker model loaded");
+                self.speaker_loading = false;
+                self.speaker_ready = true;
+                self.speaker_why.clear();
+                self.emit(VoiceEvent::Speaker(Ok(()))).await;
+            }
+            FromWorker::Error {
+                id: None, message, ..
+            } if self.speaker_loading => {
+                self.speaker_loading = false;
+                self.speaker_why = format!("speaker model: {message}");
+                self.emit(VoiceEvent::Speaker(Err(self.speaker_why.clone())))
+                    .await;
+            }
+            FromWorker::Embedding { id, vector } if self.sampling(id) => {
+                if let Some(sm) = self.sample.take() {
+                    let _ = sm.reply.send(Ok(vector));
+                }
+                self.rest_mic();
+            }
+            FromWorker::Error {
+                id: Some(id),
+                message,
+                ..
+            } if self.sampling(id) => {
+                if let Some(sm) = self.sample.take() {
+                    let _ = sm.reply.send(Err(format!("speaker embedding: {message}")));
+                }
+                self.rest_mic();
+            }
+            FromWorker::Embedding { id, vector } if self.guard.embed == Some(id) => {
+                let gate = self.cfg.tuning.speaker.as_ref();
+                self.guard.score = Some(gate.and_then(|g| similarity(&g.voiceprint, &vector)));
+                self.decide_check().await;
+            }
+            FromWorker::Error {
+                id: Some(id),
+                message,
+                ..
+            } if self.guard.embed == Some(id) => {
+                tracing::debug!("speaker check: {message}");
+                self.guard.score = Some(None);
+                self.decide_check().await;
+            }
             FromWorker::Partial { id, text } => {
                 let live = self.listen.as_ref().map(|l| l.id) == Some(id)
                     || self.pending_final == Some(id);
@@ -353,7 +474,8 @@ impl Engine {
                 self.emit(VoiceEvent::Final(text.to_owned())).await;
             }
             FromWorker::Transcript { id, text, .. } if self.checking(id) => {
-                self.on_wake_check(&text).await;
+                self.guard.text = Some(text);
+                self.decide_check().await;
             }
             FromWorker::Error {
                 id: Some(id),
@@ -405,6 +527,9 @@ impl Engine {
     /// Nobody is being listened to: wait for a wake phrase, or close the microphone.
     fn rest_mic(&mut self) {
         self.guard.reset();
+        if self.sample.is_some() {
+            return;
+        }
         if (self.cfg.tuning.wake_phrases.is_empty() && self.cfg.tuning.commands.is_empty())
             || self.stt_fatal
         {
@@ -426,6 +551,11 @@ impl Engine {
 
     async fn start_listening(&mut self, patience: Option<Duration>) {
         if self.listen.is_some() {
+            return;
+        }
+        if self.sample.is_some() {
+            self.emit(VoiceEvent::Error("recording a voice sample".into()))
+                .await;
             return;
         }
         if self.stt_fatal {
@@ -465,7 +595,9 @@ impl Engine {
                 if session != self.session || !self.mic_open {
                     return;
                 }
-                if self.listen.is_some() {
+                if self.sample.is_some() {
+                    self.on_sample_frame(&frame);
+                } else if self.listen.is_some() {
                     self.on_listen_frame(&frame).await;
                 } else {
                     self.on_guard_frame(&frame);
@@ -545,6 +677,20 @@ impl Engine {
             let pcm = g.buf[..sent].to_vec();
             let id = self.id();
             self.guard.check = Some((id, sent));
+            if self.cfg.tuning.speaker.is_some() {
+                if self.speaker_ready {
+                    let eid = self.id();
+                    self.guard.embed = Some(eid);
+                    if let Some(stt) = self.stt.as_ref() {
+                        stt.send(ToWorker::Embed {
+                            id: eid,
+                            pcm: pcm.clone(),
+                        });
+                    }
+                } else {
+                    self.guard.score = Some(None);
+                }
+            }
             if let Some(stt) = self.stt.as_ref() {
                 stt.send(ToWorker::Transcribe {
                     id,
@@ -557,13 +703,51 @@ impl Engine {
         }
     }
 
-    async fn on_wake_check(&mut self, text: &str) {
+    /// Acts on a checked utterance once its transcript (and, with a speaker gate, its
+    /// embedding) are in.
+    async fn decide_check(&mut self) {
+        let gated = self.cfg.tuning.speaker.is_some();
+        if self.guard.text.is_none() || (gated && self.guard.score.is_none()) {
+            return;
+        }
+        let text = self.guard.text.take().unwrap_or_default();
+        let score = self.guard.score.take().flatten();
+        self.guard.embed = None;
+        self.on_wake_check(&text, score).await;
+    }
+
+    /// `true` when `score` passes the speaker gate (always without one).
+    fn voice_ok(&self, score: Option<f32>) -> bool {
+        match self.cfg.tuning.speaker.as_ref() {
+            None => true,
+            Some(g) => score.is_some_and(|s| s >= g.threshold),
+        }
+    }
+
+    async fn on_wake_check(&mut self, text: &str, score: Option<f32>) {
         let Some((_, sent)) = self.guard.check.take() else {
             return;
         };
-        if sent < WAKE_SAMPLES
-            && let Some(cmd) = wake::match_command(text, &self.cfg.tuning.commands)
-        {
+        let command = (sent < WAKE_SAMPLES)
+            .then(|| wake::match_command(text, &self.cfg.tuning.commands))
+            .flatten();
+        let heard =
+            command.is_some() || wake::match_wake(text, &self.cfg.tuning.wake_phrases).is_some();
+        if heard && !self.voice_ok(score) {
+            tracing::info!(?score, why = %self.speaker_why, "voice not recognised: {text}");
+            if self.guard.vad.ended() {
+                self.guard.reset();
+            } else {
+                self.guard.rejected = true;
+            }
+            self.emit(VoiceEvent::NotRecognised {
+                text: text.to_owned(),
+                score,
+            })
+            .await;
+            return;
+        }
+        if let Some(cmd) = command {
             tracing::info!(command = %cmd, "command phrase heard");
             let cmd = cmd.clone();
             self.guard.buf.clear();
@@ -606,6 +790,91 @@ impl Engine {
         self.emit(VoiceEvent::Wake).await;
         if ended {
             self.emit(VoiceEvent::EndOfSpeech).await;
+        }
+    }
+
+    // ---- voice samples ------------------------------------------------------------------
+
+    fn sampling(&self, id: u64) -> bool {
+        self.sample.as_ref().and_then(|s| s.embed) == Some(id)
+    }
+
+    fn start_sample(&mut self, reply: oneshot::Sender<Result<Vec<f32>, String>>) {
+        let busy = if !self.speaker_ready {
+            Some(format!("speaker check unavailable: {}", self.speaker_why))
+        } else if self.sample.is_some() {
+            Some("already recording a voice sample".to_owned())
+        } else if self.listen.is_some() || self.pending_final.is_some() {
+            Some("Pal is listening".to_owned())
+        } else if !self.utts.is_empty() {
+            Some("Pal is speaking".to_owned())
+        } else {
+            None
+        };
+        if let Some(why) = busy {
+            let _ = reply.send(Err(why));
+            return;
+        }
+        if let Err(e) = self.open_mic() {
+            let _ = reply.send(Err(format!("microphone: {e}")));
+            return;
+        }
+        self.guard.reset();
+        self.sample = Some(Sampling {
+            reply,
+            buf: Vec::new(),
+            endpointer: self.guard.vad.rearmed(self.cfg.tuning.end_of_speech),
+            waited: Duration::ZERO,
+            embed: None,
+        });
+    }
+
+    fn on_sample_frame(&mut self, frame: &[f32]) {
+        let Some(sm) = self.sample.as_mut() else {
+            return;
+        };
+        if sm.embed.is_some() {
+            return;
+        }
+        let ended = sm.endpointer.frame(frame);
+        sm.buf.extend_from_slice(frame);
+        if !sm.endpointer.heard() {
+            keep_last(&mut sm.buf, PREROLL_SAMPLES);
+            sm.waited += Duration::from_secs_f64(frame.len() as f64 / 16_000.0);
+            if sm.waited >= SAMPLE_PATIENCE
+                && let Some(sm) = self.sample.take()
+            {
+                let _ = sm.reply.send(Err("no speech heard".into()));
+                self.rest_mic();
+            }
+            return;
+        }
+        if !(ended || sm.buf.len() >= SAMPLE_MAX_SAMPLES) {
+            return;
+        }
+        if ended {
+            // Drop the closing silence: it carries no voice.
+            let silence = (self.cfg.tuning.end_of_speech.as_secs_f64() * 16_000.0) as usize;
+            let keep = sm.buf.len().saturating_sub(silence);
+            sm.buf.truncate(keep);
+        }
+        if sm.buf.len() < SAMPLE_MIN_SAMPLES {
+            if let Some(sm) = self.sample.take() {
+                let _ = sm
+                    .reply
+                    .send(Err("too short: say the whole sentence".into()));
+            }
+            self.rest_mic();
+            return;
+        }
+        let pcm = std::mem::take(&mut sm.buf);
+        let id = self.next_id;
+        self.next_id += 1;
+        if let Some(sm) = self.sample.as_mut() {
+            sm.embed = Some(id);
+        }
+        if let Some(stt) = self.stt.as_ref() {
+            stt.send(ToWorker::Embed { id, pcm });
         }
     }
 

@@ -12,6 +12,9 @@
 //! - `--crash-once MARKER`: if MARKER does not exist, create it and exit(3) on the first
 //!   request after `Ready` (restart tests).
 //! - `--fail-load`: answer the load request with a `ModelLoad` error.
+//! - `--only-v2`: behave like a worker from before protocol v3 (refuse any other `Hello`).
+//! - `--embed X,Y,..`: vector answered to every `Embed` (default `1,0`); `LoadSpeaker` answers
+//!   `SpeakerReady` unless the path contains `missing`.
 
 use std::io::{BufReader, BufWriter, Write};
 
@@ -27,6 +30,8 @@ struct Opts {
     crash_once: Option<std::path::PathBuf>,
     fail_load: bool,
     ms_per_char: u32,
+    only_v2: bool,
+    embed: Vec<f32>,
 }
 
 fn parse() -> Result<Opts, String> {
@@ -44,6 +49,8 @@ fn parse() -> Result<Opts, String> {
         crash_once: None,
         fail_load: false,
         ms_per_char: 10,
+        only_v2: false,
+        embed: vec![1.0, 0.0],
     };
     while let Some(a) = args.next() {
         let mut val = || args.next().ok_or_else(|| format!("{a} needs a value"));
@@ -53,6 +60,13 @@ fn parse() -> Result<Opts, String> {
             "--transcribe" => o.transcribe_text = Some(val()?),
             "--crash-once" => o.crash_once = Some(val()?.into()),
             "--fail-load" => o.fail_load = true,
+            "--only-v2" => o.only_v2 = true,
+            "--embed" => {
+                o.embed = val()?
+                    .split(',')
+                    .map(|x| x.trim().parse::<f32>().map_err(|e| format!("{e}")))
+                    .collect::<Result<_, _>>()?;
+            }
             "--ms-per-char" => o.ms_per_char = val()?.parse().map_err(|e| format!("{e}"))?,
             _ => return Err(format!("unknown argument {a}")),
         }
@@ -94,11 +108,52 @@ fn serve(
             std::process::exit(3);
         }
         match m {
-            ToWorker::Hello { .. } => write_msg(
+            ToWorker::Hello { version } if o.only_v2 && version != 2 => {
+                write_msg(
+                    w,
+                    &FromWorker::Error {
+                        id: None,
+                        code: ErrorCode::VersionMismatch,
+                        message: format!("peer speaks protocol v{version}, this build speaks v2"),
+                    },
+                )?;
+                return Ok(());
+            }
+            ToWorker::Hello { version } => write_msg(
                 w,
                 &FromWorker::Hello {
-                    version: o.version,
+                    version: if o.version == PROTOCOL_VERSION {
+                        version.min(PROTOCOL_VERSION)
+                    } else {
+                        o.version
+                    },
                     role: o.role,
+                },
+            )?,
+            ToWorker::LoadSpeaker { model_path } => {
+                if model_path.contains("missing") {
+                    write_msg(
+                        w,
+                        &FromWorker::Error {
+                            id: None,
+                            code: ErrorCode::ModelLoad,
+                            message: "fake speaker model missing".into(),
+                        },
+                    )?;
+                } else {
+                    write_msg(
+                        w,
+                        &FromWorker::SpeakerReady {
+                            dim: o.embed.len() as u32,
+                        },
+                    )?;
+                }
+            }
+            ToWorker::Embed { id, .. } => write_msg(
+                w,
+                &FromWorker::Embedding {
+                    id,
+                    vector: o.embed.clone(),
                 },
             )?,
             ToWorker::LoadStt { .. } | ToWorker::LoadTts { .. } => {

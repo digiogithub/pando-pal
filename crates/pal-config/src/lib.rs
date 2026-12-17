@@ -297,6 +297,34 @@ pub struct AgentSettings {
     pub challenge: bool,
 }
 
+/// Speaker check (ADR 0003, `docs/m3-design.md` §5): only the enrolled voice may use the
+/// wake phrase and the presentation commands. The enrolment lives in
+/// `$XDG_DATA_HOME/pando-pal/speaker.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpeakerSettings {
+    /// Ignore wake phrases and commands in other voices. Needs an enrolment. Applies live.
+    pub check: bool,
+    /// Lowest similarity accepted, in percent (50 = cosine 0.50). Applies live.
+    pub min_score: u8,
+    /// Speaker-embedding model (CAM++ ONNX). `None` = `$XDG_DATA_HOME/pando-pal/speaker/`,
+    /// then the voice models directory. Restart needed.
+    pub model: Option<PathBuf>,
+}
+
+/// Default [`SpeakerSettings::min_score`].
+pub const DEFAULT_SPEAKER_MIN_SCORE: u8 = 50;
+
+impl Default for SpeakerSettings {
+    fn default() -> Self {
+        Self {
+            check: false,
+            min_score: DEFAULT_SPEAKER_MIN_SCORE,
+            model: None,
+        }
+    }
+}
+
 /// Presentation mode (ADR 0003): which apps receive presentation keys. Applies live.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -436,6 +464,8 @@ pub struct Config {
     pub agent: AgentSettings,
     /// Presentation mode.
     pub presentation: PresentationSettings,
+    /// Speaker check.
+    pub speaker: SpeakerSettings,
     /// How to bind the talk hotkey (shown in settings and `pal status`).
     pub hotkey_help: String,
 }
@@ -455,6 +485,7 @@ impl Default for Config {
             pando_serve: PandoServeSettings::default(),
             agent: AgentSettings::default(),
             presentation: PresentationSettings::default(),
+            speaker: SpeakerSettings::default(),
             hotkey_help: DEFAULT_HOTKEY_HELP.to_owned(),
         }
     }

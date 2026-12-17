@@ -109,6 +109,12 @@ Rules for AI agents working in this repository.
   the daemon tunes them in only while presentation is on and checks the focused app before
   sending. `pal presentation [on|off]`. Never press keys from an agent shell on José's
   session.
+- Voice profile: `crates/pal/src/speaker.rs` (profile file, model lookup, gate, status label);
+  daemon IPC `speaker` ops; `pal speaker status|enroll|test|forget`; settings page "Voice
+  profile". `pal-voice`: v3 handshake with v2 fallback (`worker.rs`), `SpeakerGate`,
+  `VoiceHandle::sample`, `VoiceEvent::Speaker` / `NotRecognised`. Fail closed: with
+  `[speaker] check` and no model or profile, wake phrases and commands are ignored. Never
+  record or keep audio: only the averaged embedding is stored.
 - `crates/pal/src/pando_serve.rs` — the `pando serve` Pal runs in the active
   `[pando_serve]` folder (`ServeProcess`: free port, registry + `/health` readiness, SIGTERM then
   SIGKILL, dies with the daemon). Owned by `daemon.rs::pando_loop`, which stops the old server

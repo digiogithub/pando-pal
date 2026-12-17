@@ -25,7 +25,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 pub use backend::{AudioBackend, CpalBackend, ErrorSink, FakeAudio, FrameSink};
-pub use voice_proto::{PROTOCOL_VERSION, Role};
+pub use voice_proto::{PROTOCOL_VERSION, Role, SPEAKER_VERSION};
 pub use worker::Backoff;
 
 /// Default Piper voice (Spanish, Spain).
@@ -57,14 +57,55 @@ pub struct VoiceConfig {
     pub language: String,
     /// TTS speed factor (1.0 = normal).
     pub speed: f32,
+    /// Speaker-embedding model (ONNX) loaded into `pando-stt` when it speaks protocol v3.
+    /// `None` = no speaker check and no enrolment.
+    pub speaker_model: Option<PathBuf>,
     /// What can change while the engine runs.
     pub tuning: Tuning,
     /// Worker restart policy.
     pub backoff: Backoff,
 }
 
+/// Only the enrolled speaker may use the wake phrase and the command phrases.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeakerGate {
+    /// L2-normalised mean embedding of the enrolment (same model as `speaker_model`).
+    pub voiceprint: Vec<f32>,
+    /// Lowest cosine similarity accepted (0.5 to start, see pando-assistant
+    /// `docs/speaker-eval/README.md`).
+    pub threshold: f32,
+}
+
+/// Cosine similarity of two L2-normalised vectors (their dot product). `None` when the
+/// lengths differ (vectors of different models).
+#[must_use]
+pub fn similarity(a: &[f32], b: &[f32]) -> Option<f32> {
+    (a.len() == b.len() && !a.is_empty()).then(|| a.iter().zip(b).map(|(x, y)| x * y).sum())
+}
+
+/// Mean of `vectors`, L2-normalised (the enrolled voiceprint). `None` when empty, of mixed
+/// lengths or all zero.
+#[must_use]
+pub fn voiceprint(vectors: &[Vec<f32>]) -> Option<Vec<f32>> {
+    let dim = vectors.first()?.len();
+    if dim == 0 || vectors.iter().any(|v| v.len() != dim) {
+        return None;
+    }
+    let mut mean = vec![0.0_f32; dim];
+    for v in vectors {
+        for (m, x) in mean.iter_mut().zip(v) {
+            *m += x;
+        }
+    }
+    let norm = mean.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm <= f32::EPSILON {
+        return None;
+    }
+    Some(mean.into_iter().map(|x| x / norm).collect())
+}
+
 /// The part of the configuration that applies live ([`VoiceHandle::tune`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Tuning {
     /// STT biasing phrases ("Pando", project names).
     pub keywords: Vec<String>,
@@ -76,6 +117,9 @@ pub struct Tuning {
     /// Command phrases heard as a whole utterance while nobody is being listened to
     /// (presentation mode). Non-empty keeps the microphone open like `wake_phrases`.
     pub commands: Vec<String>,
+    /// `Some` = wake phrases and commands count only when the voice matches. When the speaker
+    /// model is not available they are all ignored (fail closed).
+    pub speaker: Option<SpeakerGate>,
 }
 
 impl Default for Tuning {
@@ -85,6 +129,7 @@ impl Default for Tuning {
             end_of_speech: Duration::from_millis(1200),
             wake_phrases: Vec::new(),
             commands: Vec::new(),
+            speaker: None,
         }
     }
 }
@@ -104,6 +149,7 @@ impl VoiceConfig {
             speaker: String::new(),
             language: "es".into(),
             speed: 1.0,
+            speaker_model: None,
             tuning: Tuning::default(),
             backoff: Backoff::default(),
         }
@@ -171,6 +217,12 @@ pub enum VoiceEvent {
     SpeakingFinished(u64),
     /// Recoverable problem (no microphone, STT unavailable, synthesis error).
     Error(String),
+    /// Speaker model state after `pando-stt` became ready: `Ok` = loaded, `Err` = why
+    /// speaker checks are unavailable (older worker, no model, load failure).
+    Speaker(Result<(), String>),
+    /// A wake phrase or command was heard in a voice that does not match the enrolment
+    /// (`None` = the check could not run). Nothing else happens.
+    NotRecognised { text: String, score: Option<f32> },
 }
 
 /// Errors of [`spawn`].
@@ -193,6 +245,8 @@ pub(crate) enum Cmd {
         utterance: u64,
     },
     StopSpeaking,
+    /// Record one utterance and answer with its speaker embedding (enrolment, test).
+    Sample(oneshot::Sender<Result<Vec<f32>, String>>),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -234,6 +288,17 @@ impl VoiceHandle {
     /// Barge-in: drop the queue, cancel synthesis and silence playback now.
     pub async fn stop_speaking(&self) {
         let _ = self.tx.send(Cmd::StopSpeaking);
+    }
+
+    /// Records one utterance from the microphone (waits up to 8 s for speech, stops at the
+    /// end-of-speech silence or after 10 s) and returns its speaker embedding. Fails when the
+    /// speaker model is not loaded, nobody spoke, or Pal is listening or speaking.
+    pub async fn sample(&self) -> Result<Vec<f32>, String> {
+        let (tx, rx) = oneshot::channel();
+        self.tx
+            .send(Cmd::Sample(tx))
+            .map_err(|_| "voice engine stopped".to_owned())?;
+        rx.await.map_err(|_| "voice engine stopped".to_owned())?
     }
 
     /// Stop the engine and the workers, and wait until the worker processes are gone.

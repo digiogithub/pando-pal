@@ -70,7 +70,14 @@ pub struct Form {
     pub challenge: bool,
     /// `[presentation] apps`.
     pub presentation_apps: Vec<String>,
+    /// `[speaker] check`.
+    pub speaker_check: bool,
+    /// `[speaker] min_score` (percent).
+    pub speaker_min_score: u8,
 }
+
+/// Range of the speaker score slider (percent).
+pub const SPEAKER_MIN_SCORE_RANGE: (u8, u8) = (30, 80);
 
 /// Why the form cannot be saved.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -108,6 +115,8 @@ impl Form {
             confirm_phrase: c.agent.confirm_phrase.clone(),
             challenge: c.agent.challenge,
             presentation_apps: c.presentation.apps.clone(),
+            speaker_check: c.speaker.check,
+            speaker_min_score: c.speaker.min_score,
         }
     }
 
@@ -145,6 +154,10 @@ impl Form {
         confirm.clone_into(&mut c.agent.confirm_phrase);
         c.agent.challenge = self.challenge;
         c.presentation.apps = normalise_apps(&self.presentation_apps);
+        c.speaker.check = self.speaker_check;
+        c.speaker.min_score = self
+            .speaker_min_score
+            .clamp(SPEAKER_MIN_SCORE_RANGE.0, SPEAKER_MIN_SCORE_RANGE.1);
         c.assistant_name = non_empty(self.assistant_name.trim())
             .unwrap_or_else(|| pal_config::DEFAULT_ASSISTANT_NAME.to_owned());
         c.voice.wake_enabled = self.wake_enabled;
@@ -295,6 +308,9 @@ pub fn restart_needed(saved: &Config, new: &Config) -> Vec<&'static str> {
     }
     if saved.decision != new.decision {
         out.push("decision");
+    }
+    if saved.speaker.model != new.speaker.model {
+        out.push("speaker model");
     }
     out
 }
@@ -594,6 +610,15 @@ mod tests {
         assert_eq!(c.agent.confirm_phrase, "adelante pips");
         assert!(c.presentation.apps.contains(&"org.gnome.Papers".to_owned()));
         assert!(restart_needed(&base, &c).is_empty(), "applies live");
+        f.speaker_check = true;
+        f.speaker_min_score = 95;
+        let c = f.apply(&base)?;
+        assert!(c.speaker.check);
+        assert_eq!(c.speaker.min_score, SPEAKER_MIN_SCORE_RANGE.1, "clamped");
+        assert!(
+            restart_needed(&base, &c).is_empty(),
+            "speaker check applies live"
+        );
         f.confirm_phrase = "si".into();
         assert_eq!(f.apply(&base), Err(FormError::ConfirmPhrase));
         Ok(())

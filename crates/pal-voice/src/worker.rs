@@ -6,6 +6,10 @@
 //! requests from the engine and every [`FromWorker`] message back to it. When the process dies
 //! it is relaunched with exponential backoff. A protocol version mismatch, a wrong role or a
 //! model that cannot be loaded are permanent: restarting would not fix them.
+//!
+//! The handshake asks for the newest protocol ([`PROTOCOL_VERSION`], 3 = speaker embeddings).
+//! A worker that only speaks v2 refuses it; the supervisor then relaunches it once with v2, so
+//! an older `pando-stt` keeps working without the speaker messages.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -14,7 +18,9 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc;
-use voice_proto::{ErrorCode, FrameDecoder, FromWorker, PROTOCOL_VERSION, Role, ToWorker};
+use voice_proto::{
+    ErrorCode, FrameDecoder, FromWorker, MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, Role, ToWorker,
+};
 
 /// How long a worker has to answer `Hello` and load its model.
 const READY_DEADLINE: Duration = Duration::from_secs(60);
@@ -68,8 +74,8 @@ pub(crate) struct WorkerSpec {
 /// What a worker task reports to the engine.
 #[derive(Debug)]
 pub(crate) enum WorkerNews {
-    /// Handshake done and model loaded.
-    Ready(Role),
+    /// Handshake done (at this protocol version) and model loaded.
+    Ready(Role, u16),
     /// The incarnation ended; `fatal` means no restart will follow.
     Down {
         role: Role,
@@ -111,6 +117,8 @@ enum Ended {
     Died(String),
     /// Refused for good (version mismatch, wrong role, model load failure).
     Fatal(String),
+    /// The worker refused the protocol version Pal asked for.
+    Version(String),
 }
 
 async fn supervise(
@@ -120,15 +128,25 @@ async fn supervise(
 ) {
     let role = spec.role;
     let mut failures = 0_u32;
+    let mut hello = PROTOCOL_VERSION;
     loop {
         let started = Instant::now();
         let ended = match launch(&spec) {
-            Ok(child) => serve(&spec, child, &mut rx, &news).await,
+            Ok(child) => serve(&spec, hello, child, &mut rx, &news).await,
             Err(e) => Ended::Died(format!("could not launch {}: {e}", spec.program.display())),
         };
         let reason = match ended {
             Ended::Shutdown => return,
-            Ended::Fatal(reason) => {
+            Ended::Version(reason) if hello > MIN_PROTOCOL_VERSION => {
+                tracing::info!(
+                    ?role,
+                    hello,
+                    "older voice worker ({reason}); retrying with v{MIN_PROTOCOL_VERSION}"
+                );
+                hello = MIN_PROTOCOL_VERSION;
+                continue;
+            }
+            Ended::Fatal(reason) | Ended::Version(reason) => {
                 tracing::warn!(?role, "voice worker refused: {reason}");
                 let _ = news.send(WorkerNews::Down {
                     role,
@@ -187,6 +205,7 @@ fn launch(spec: &WorkerSpec) -> std::io::Result<Child> {
 
 async fn serve(
     spec: &WorkerSpec,
+    hello: u16,
     mut child: Child,
     rx: &mut mpsc::UnboundedReceiver<ToWorker>,
     news: &mpsc::UnboundedSender<WorkerNews>,
@@ -214,14 +233,13 @@ async fn serve(
     };
 
     let ended = 'conv: {
-        if !send(&ToWorker::Hello {
-            version: PROTOCOL_VERSION,
-        }) {
+        if !send(&ToWorker::Hello { version: hello }) {
             break 'conv Ended::Died("could not write the handshake".into());
         }
         let mut dec = FrameDecoder::new();
         let mut buf = vec![0u8; 64 * 1024];
         let (mut greeted, mut ready) = (false, false);
+        let mut version = hello;
         let deadline = tokio::time::Instant::now() + READY_DEADLINE;
         loop {
             tokio::select! {
@@ -253,10 +271,16 @@ async fn serve(
                             Err(e) => break 'conv Ended::Died(format!("protocol error: {e}")),
                         };
                         match msg {
-                            FromWorker::Hello { version, role } if !greeted => {
-                                if let Err((_, why)) = voice_proto::check_version(version) {
+                            FromWorker::Hello { version: v, role } if !greeted => {
+                                if let Err((_, why)) = voice_proto::check_version(v) {
                                     break 'conv Ended::Fatal(why);
                                 }
+                                if v > hello {
+                                    break 'conv Ended::Fatal(format!(
+                                        "asked for protocol v{hello}, the worker answered v{v}"
+                                    ));
+                                }
+                                version = v;
                                 if role != spec.role {
                                     break 'conv Ended::Fatal(format!(
                                         "expected a {:?} worker, got {role:?}",
@@ -270,11 +294,12 @@ async fn serve(
                             }
                             FromWorker::Ready if greeted && !ready => {
                                 ready = true;
-                                let _ = news.send(WorkerNews::Ready(spec.role));
+                                let _ = news.send(WorkerNews::Ready(spec.role, version));
                             }
                             FromWorker::Error { code, message, .. } if !ready => {
                                 let why = format!("{code:?}: {message}");
                                 break 'conv match code {
+                                    ErrorCode::VersionMismatch if !greeted => Ended::Version(why),
                                     ErrorCode::VersionMismatch | ErrorCode::ModelLoad => Ended::Fatal(why),
                                     _ => Ended::Died(why),
                                 };
