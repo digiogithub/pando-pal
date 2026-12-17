@@ -47,5 +47,16 @@ click or a wake phrase, which gives a natural point to decide how much a turn ma
 - Sub-agent sessions and runs resumed after a delegation do not inherit the auto-approve;
   requested from Pando.
 - The speaker check is a filter, not authentication: recordings of the user pass.
+- Pando side (branch `feat/session-explicit-approval`, 2026-12-17, not released): Pal sends
+  `explicitApproval: true` with every auto-approve call; dangerous `bash` and every mesnada
+  spawn/swarm then reach Pal as `require_explicit_approval` requests (confirm phrase in
+  agent turns, denied in chat turns). Limits recorded from `claude@pando`:
+  1. "Chat denies every request" is not "chat executes nothing": commands that start with a
+     read-only word (`ls`, `echo`, `env`, `kill`, `go run` …) skip the prompt, so
+     `echo x; <anything>` runs unless it matches a dangerous pattern; with Pando's full
+     sandbox on, ordinary `bash` is auto-approved too.
+  2. The dangerous list is short (`rm -rf /`-style, `sudo`, `dd if=`, `mkfs`, `wipefs` …);
+     `git push` is not on it. Extend it with `goal.dangerousPatterns` in Pando's config.
+  3. Once approved, a sub-agent on a CLI engine is unrestricted.
 - Input injection adds a Wayland protocol or portal dependency to `pal`; it stays out of
   `pal-overlay` / `pal-tracker` / `pal-character`.
