@@ -499,6 +499,9 @@ impl Conversation {
             Ok(Err(e)) => tracing::warn!(error = %e, "pando cancel failed"),
             Err(_) => tracing::warn!("pando cancel timed out"),
         }
+        // Pando's bash asks outside the run context, so cancelling does not release a
+        // request that waits for an answer: deny what is still pending (claude@pando, #4418).
+        deny_pending(&client, &sid).await;
     }
 
     /// Answers a tool approval Pando waits for (`allow` once, or deny).
@@ -651,6 +654,26 @@ fn describe_question(q: &QuestionRequest) -> String {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Denies every permission request still pending on `sid` (best effort, bounded).
+async fn deny_pending(client: &PandoClient, sid: &str) {
+    let pending = match tokio::time::timeout(CONTROL_TIMEOUT, client.pending(sid)).await {
+        Ok(Ok(p)) => p,
+        Ok(Err(e)) => {
+            tracing::debug!(error = %e, "pending requests not read");
+            return;
+        }
+        Err(_) => return,
+    };
+    for p in &pending.permissions {
+        let r = tokio::time::timeout(
+            CONTROL_TIMEOUT,
+            client.permissions_respond(&p.id, sid, PermissionAction::Deny),
+        )
+        .await;
+        tracing::info!(tool = %p.tool_name, ok = matches!(r, Ok(Ok(_))), "denied a pending request after cancel");
+    }
 }
 
 /// Pando's chat endpoint (same path `PandoClient::chat_stream` uses).

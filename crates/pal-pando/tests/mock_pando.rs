@@ -31,6 +31,8 @@ struct Mock {
     auto_approve: Vec<(String, bool)>,
     /// `POST /permissions/respond` bodies.
     responses: Vec<Value>,
+    /// Permission requests `GET /sessions/{id}/pending` reports.
+    pending_permissions: Vec<Value>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -173,7 +175,10 @@ async fn serve_on(addr: SocketAddr, state: Shared) -> Server {
         .route("/api/v1/sessions/{id}/cancel", post(cancel))
         .route(
             "/api/v1/sessions/{id}/pending",
-            get(|| async { axum::Json(json!({"running": false})) }),
+            get(|State(s): State<Shared>| async move {
+                let perms = lock(&s).pending_permissions.clone();
+                axum::Json(json!({"running": false, "permissions": perms, "runSeq": 1}))
+            }),
         )
         .route("/api/v1/sessions/{id}", patch(rename))
         .route("/api/v1/sessions/{id}/auto-approve", post(set_auto_approve))
@@ -680,4 +685,30 @@ async fn respond_permission_posts_the_answer() {
         json!({"id": "p9", "sessionId": "s1", "action": "allow"})
     );
     assert_eq!(m.responses[1]["action"], json!("deny"));
+}
+
+#[tokio::test]
+async fn cancel_denies_requests_left_pending() {
+    let server = serve(None).await;
+    lock(&server.state).pending_permissions = vec![json!({
+        "id": "p7", "session_id": "sess-new-1", "tool_name": "bash",
+        "description": "Execute command: make", "action": "execute", "path": "/tmp", "params": {}
+    })];
+    let dir = tmp();
+    let conv = Conversation::connect(config(&server, &dir))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut rx = conv
+        .ask(Ask::new("compila"))
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    // Wait until the session is announced, then cancel.
+    let _ = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+    conv.cancel().await;
+    let m = lock(&server.state);
+    assert_eq!(m.cancels, vec!["sess-new-1".to_owned()]);
+    assert_eq!(
+        m.responses,
+        vec![json!({"id": "p7", "sessionId": "sess-new-1", "action": "deny"})]
+    );
 }
