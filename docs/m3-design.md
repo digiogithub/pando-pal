@@ -165,7 +165,7 @@ action is legitimate. Hence Pando's dangerous-command floor, the audit log and t
 | C. Speaker embeddings in the worker | pando-assistant (owner agent) | 3–4 days theirs |
 | D. Enrolment, check, settings page, threshold spike | pal, pal-voice, pal-settings | 2–3 days |
 | E. Spike S4: key injection from Pal and Pando desktop tools on COSMIC | spike | 1 day |
-| F. Presentation mode, local key commands | pal | 2–3 days |
+| F. Presentation mode, local key commands (done 2026-12-17 except the speaker check on commands, tray toggle and character parking) | pal | 2–3 days |
 | G. Explicit-approval API, sub-agent auto-approve inheritance | Pando (owner agent) | theirs |
 
 Order: A, B (agent mode only from a click until D lands, decision Q2), C+D, E, F; G in

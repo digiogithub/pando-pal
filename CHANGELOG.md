@@ -16,6 +16,13 @@ versions follow semantic versioning.
   chat turns until the speaker check exists. Agent turns, tool calls and approvals are
   logged to `~/.local/state/pando-pal/actions.log`; `pal status` shows the mode.
 
+- **Presentation mode** (`pal presentation on|off`). Say "siguiente", "anterior",
+  "página siguiente", "empieza la presentación", "sal de la presentación" or "pantalla en
+  negro" on its own and Pal sends the matching key (Right, Left, Page Down, F5, Escape, b)
+  to the focused window, only when its app is in `[presentation] apps` (LibreOffice,
+  browsers, PDF viewers by default). No wake phrase needed for these commands; answers are
+  not spoken while it is on. Keys go through COSMIC's virtual keyboard; nothing to install.
+
 ### Changed
 
 - In a chat turn Pal now refuses Pando's permission requests instead of leaving the run

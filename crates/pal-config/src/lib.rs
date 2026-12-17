@@ -294,6 +294,34 @@ pub struct AgentSettings {
     pub confirm_phrase: String,
 }
 
+/// Presentation mode (ADR 0003): which apps receive presentation keys. Applies live.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PresentationSettings {
+    /// A key is sent only when the focused window's app id contains one of these (case
+    /// insensitive).
+    pub apps: Vec<String>,
+}
+
+impl Default for PresentationSettings {
+    fn default() -> Self {
+        Self {
+            apps: [
+                "libreoffice",
+                "firefox",
+                "chromium",
+                "chrome",
+                "brave",
+                "papers",
+                "evince",
+                "okular",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        }
+    }
+}
+
 /// Default `[agent] confirm_phrase`.
 pub const DEFAULT_CONFIRM_PHRASE: &str = "confirmo";
 
@@ -402,6 +430,8 @@ pub struct Config {
     pub pando_serve: PandoServeSettings,
     /// Agent mode.
     pub agent: AgentSettings,
+    /// Presentation mode.
+    pub presentation: PresentationSettings,
     /// How to bind the talk hotkey (shown in settings and `pal status`).
     pub hotkey_help: String,
 }
@@ -420,6 +450,7 @@ impl Default for Config {
             decision: DecisionSettings::default(),
             pando_serve: PandoServeSettings::default(),
             agent: AgentSettings::default(),
+            presentation: PresentationSettings::default(),
             hotkey_help: DEFAULT_HOTKEY_HELP.to_owned(),
         }
     }

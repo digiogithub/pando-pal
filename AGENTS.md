@@ -100,6 +100,13 @@ Rules for AI agents working in this repository.
   `Effect::Audit` lines (`services::audit` → `$XDG_STATE_HOME/pando-pal/actions.log`).
   `pal-pando` switches Pando's session auto-approve on for agent runs and off at their end,
   on cancel, on every chat ask and at connect/disconnect (`Conversation::end_agent`).
+- Presentation mode: `presentation.rs` (pure: command phrases → `keys::Key`, app allowlist
+  `[presentation] apps`), `keys.rs` (`KeySender`: own thread, `zwp_virtual_keyboard_v1`, fixed
+  keymap with only the `Key` variants; never add a text or free-key variant). `pal-voice`
+  `Tuning::commands` + `VoiceEvent::Command` (whole-utterance match, `wake::match_command`);
+  the daemon tunes them in only while presentation is on and checks the focused app before
+  sending. `pal presentation [on|off]`. Never press keys from an agent shell on José's
+  session.
 - `crates/pal/src/pando_serve.rs` — the `pando serve` Pal runs in the active
   `[pando_serve]` folder (`ServeProcess`: free port, registry + `/health` readiness, SIGTERM then
   SIGKILL, dies with the daemon). Owned by `daemon.rs::pando_loop`, which stops the old server
@@ -153,7 +160,7 @@ Rules for AI agents working in this repository.
 - Run: `pal daemon` (logs to stderr, filter with `PAL_LOG`, e.g. `PAL_LOG=debug`), then
   `pal status [--json]|talk|toggle|show|hide`, `pal state <name|auto>` (debug: force the
   character state), `pal colour <name>` (live + saved to config.toml), `pal doctor`,
-  `pal ask [--silent] [--agent] [--json] "<text>"` (full turn from text, prints answer +
+  `pal presentation [on|off]`, `pal ask [--silent] [--agent] [--json] "<text>"` (full turn from text, prints answer +
   timings; `--agent` = agent turn when `[agent] enabled`),
   `pal say "<text>"` (TTS only), `pal memory list|forget <words|#id>|export`,
   `pal settings` (window), `pal llm-models [words]` (Pando chat models),

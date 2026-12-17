@@ -78,6 +78,11 @@ pub enum Command {
     /// Pando's chat models (`GET /api/v1/models`), answered in `text` as a JSON array of
     /// [`ModelChoice`] (see [`parse_models`]).
     PandoModels,
+    /// Presentation mode on/off (`None` = report only). Answered with the state.
+    Presentation {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+    },
 }
 
 impl Command {
@@ -97,6 +102,7 @@ impl Command {
             Command::ReloadConfig => "reload_config",
             Command::PandoFolder { .. } => "pando_folder",
             Command::PandoModels => "pando_models",
+            Command::Presentation { .. } => "presentation",
         }
     }
 }
@@ -335,6 +341,9 @@ pub struct State {
     /// Agent mode (ADR 0003): `off`, `on (click, pal ask --agent)` …
     #[serde(default)]
     pub agent: String,
+    /// Presentation mode: `off`, `on`, `on (keys unavailable: …)`.
+    #[serde(default)]
+    pub presentation: String,
 }
 
 /// One response line.
@@ -526,6 +535,7 @@ mod tests {
             decision: "ready (tev1:0.8b)".to_owned(),
             pando_folder: "work (/srv/work)".to_owned(),
             agent: "off".to_owned(),
+            presentation: "off".to_owned(),
         }
     }
 

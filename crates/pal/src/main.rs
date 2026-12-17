@@ -8,7 +8,9 @@ mod decision;
 mod director;
 mod doctor;
 mod ipc;
+mod keys;
 mod pando_serve;
+mod presentation;
 mod reload;
 mod scene;
 mod services;
@@ -55,6 +57,12 @@ enum Cmd {
     Folder {
         #[command(subcommand)]
         op: Option<FolderOp>,
+    },
+    /// Presentation mode: "siguiente", "anterior", "pantalla en negro"… said alone become
+    /// keys for the focused presentation app; answers are not spoken. No argument = status.
+    Presentation {
+        #[arg(value_parser = ["on", "off"])]
+        state: Option<String>,
     },
     /// Tell the daemon to re-read config.toml (colour, context, pause learning and Pando
     /// apply live; voice, memory on/off and decision need a daemon restart).
@@ -166,6 +174,7 @@ fn init_logging() {
 
 fn client(cmd: Command, json: bool) -> ExitCode {
     let is_status = cmd == Command::Status;
+    let is_presentation = matches!(cmd, Command::Presentation { .. });
     match client::send(cmd) {
         Ok(resp) => {
             if let Some(s) = resp.state {
@@ -198,6 +207,9 @@ fn client(cmd: Command, json: bool) -> ExitCode {
                     if !s.agent.is_empty() {
                         println!("  agent      {}", s.agent);
                     }
+                    if !s.presentation.is_empty() && s.presentation != "off" {
+                        println!("  present    {}", s.presentation);
+                    }
                     println!("  talk       {}", s.conversation);
                     if !s.last_transcript.is_empty() {
                         println!("  heard      {:?}", s.last_transcript);
@@ -214,6 +226,8 @@ fn client(cmd: Command, json: bool) -> ExitCode {
                     }
                     println!("  uptime     {}s", s.uptime_secs);
                     println!("  config     {}", s.config_path.display());
+                } else if is_presentation {
+                    println!("presentation {}", s.presentation);
                 }
             }
             ExitCode::SUCCESS
@@ -441,6 +455,12 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
+        Cmd::Presentation { state } => client(
+            Command::Presentation {
+                on: state.map(|s| s == "on"),
+            },
+            false,
+        ),
         Cmd::Folder { op } => match op.unwrap_or(FolderOp::List) {
             FolderOp::List => folder_list(),
             FolderOp::Use { folder } => {

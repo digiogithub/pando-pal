@@ -197,6 +197,8 @@ pub enum Effect {
     },
     /// One line for the agent audit log (`actions.log`).
     Audit(String),
+    /// Presentation mode: send this key to the focused window (the daemon checks the app).
+    Key(crate::keys::Key),
 }
 
 /// Side effects the controller performs synchronously (faked in tests).
@@ -287,6 +289,8 @@ pub struct Controller {
     turn_agent: bool,
     /// Pando waits for the user's confirm phrase for this request.
     awaiting: Option<Approval>,
+    /// Presentation mode: command phrases send keys, answers are not spoken.
+    presentation: bool,
 }
 
 impl std::fmt::Debug for Controller {
@@ -341,7 +345,13 @@ impl Controller {
             agent: AgentSettings::default(),
             turn_agent: false,
             awaiting: None,
+            presentation: false,
         }
+    }
+
+    /// Presentation mode on/off (the daemon also tunes the voice engine).
+    pub fn set_presentation(&mut self, on: bool) {
+        self.presentation = on;
     }
 
     /// New `[agent]` settings (daemon start, `reload_config`); used from the next turn on.
@@ -768,7 +778,7 @@ impl Controller {
             }
             self.report.answer.push_str(&clean);
         }
-        if self.muted || self.silent || !self.tts_ok {
+        if self.muted || self.silent || self.presentation || !self.tts_ok {
             return;
         }
         let id = self.next_speak;
@@ -1182,6 +1192,13 @@ impl Controller {
                 }
             }
             VoiceEvent::Wake => self.on_wake(now, fx),
+            VoiceEvent::Command(phrase) => match crate::presentation::key_for(&phrase) {
+                Some(key) if self.presentation => {
+                    tracing::info!(%phrase, key = key.name(), "presentation command");
+                    fx.push(Effect::Key(key));
+                }
+                _ => tracing::debug!(%phrase, "command phrase ignored"),
+            },
             VoiceEvent::NoSpeech if self.awaiting.is_some() => {
                 self.deny_awaiting("no answer", now, fx);
             }
@@ -2165,6 +2182,21 @@ mod tests {
         assert!(!is_confirmation("conforme", "confirmo"));
         assert!(!is_confirmation("", "confirmo"));
         assert!(!is_confirmation("confirmo", ""));
+    }
+
+    #[test]
+    fn presentation_commands_become_keys_and_answers_are_silent() {
+        let mut t = T::new();
+        let fx = t.voice(0, VoiceEvent::Command("siguiente".into()));
+        assert!(fx.is_empty(), "off: ignored");
+        t.c.set_presentation(true);
+        let fx = t.voice(0, VoiceEvent::Command("siguiente".into()));
+        assert_eq!(fx, [Effect::Key(crate::keys::Key::Right)]);
+        assert_eq!(t.c.phase(), Phase::Idle, "no turn");
+        let fx = t.voice(0, VoiceEvent::Command("borra todo".into()));
+        assert!(fx.is_empty());
+        let fx = t.utter("¿qué hora es?");
+        assert!(speaks(&fx).is_empty(), "{fx:?}");
     }
 
     #[test]

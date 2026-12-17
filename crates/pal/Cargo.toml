@@ -45,6 +45,9 @@ models.workspace = true
 pando-client.workspace = true
 decide.workspace = true
 audio.workspace = true
+# Presentation keys (`keys.rs`, ADR 0003): zwp_virtual_keyboard_v1 (spike S4).
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 # System One transport (`decision.rs`); same version/features as pando-client's.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 

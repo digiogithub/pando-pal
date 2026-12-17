@@ -146,6 +146,10 @@ struct Core {
     /// (mic, speech) levels for the character.
     levels: (f32, f32),
     notice: Option<String>,
+    /// Presentation mode (ADR 0003).
+    presentation: bool,
+    /// Started on the first `presentation on`; `Err` = why keys cannot be sent.
+    keys: Option<Result<crate::keys::KeySender, String>>,
 }
 
 impl Core {
@@ -172,6 +176,61 @@ impl Core {
             pando_tx: None,
             levels: (0.0, 0.0),
             notice: None,
+            presentation: false,
+            keys: None,
+        }
+    }
+
+    /// Presentation mode on/off: command phrases in the voice engine, keys ready, answers
+    /// not spoken.
+    fn set_presentation(&mut self, on: bool) {
+        self.presentation = on;
+        if on && !matches!(self.keys, Some(Ok(_))) {
+            self.keys = Some(crate::keys::KeySender::start());
+            if let Some(Err(e)) = &self.keys {
+                warn!("presentation keys unavailable: {e}");
+            }
+        }
+        self.conv.set_presentation(on);
+        self.voice(VoiceCmd::Tune(services::voice_tuning(&self.config, on)));
+        services::audit(&format!("presentation {}", if on { "on" } else { "off" }));
+        info!(on, "presentation mode");
+    }
+
+    fn presentation_label(&self) -> String {
+        match (self.presentation, &self.keys) {
+            (false, _) => "off".to_owned(),
+            (true, Some(Err(e))) => format!("on (keys unavailable: {e})"),
+            (true, _) => "on".to_owned(),
+        }
+    }
+
+    /// A presentation command: the key goes to the focused window only when its app is in
+    /// `[presentation] apps`.
+    fn send_key(&mut self, key: crate::keys::Key) {
+        let app = self
+            .director
+            .focus()
+            .map(|(app_id, _)| app_id)
+            .unwrap_or_default();
+        if !crate::presentation::app_allowed(&app, &self.config.presentation.apps) {
+            info!(key = key.name(), %app, "presentation key not sent: app not listed");
+            self.notice = Some(format!(
+                "Key not sent: {} is not in [presentation] apps",
+                if app.is_empty() {
+                    "the focused window"
+                } else {
+                    &app
+                }
+            ));
+            return;
+        }
+        match &self.keys {
+            Some(Ok(k)) if k.send(key) => {
+                services::audit(&format!("presentation key {} -> {app}", key.name()));
+            }
+            Some(Err(e)) => warn!(key = key.name(), "presentation key not sent: {e}"),
+            _ => warn!(key = key.name(), "presentation key not sent: no key thread"),
         }
     }
 
@@ -214,6 +273,7 @@ impl Core {
             last_latency: self.conv.last_latency(),
             decision: self.conv.decision_label(),
             agent: self.conv.agent_label(),
+            presentation: self.presentation_label(),
         }
     }
 
@@ -325,6 +385,7 @@ impl Core {
                     }
                 }
                 Effect::Audit(line) => services::audit(&line),
+                Effect::Key(key) => self.send_key(key),
             }
         }
     }
@@ -508,6 +569,13 @@ impl Core {
                 let c: Colour = name.parse().map_err(|e| format!("{e}"))?;
                 self.set_colour(c);
             }
+            Command::Presentation { on } => {
+                if let Some(on) = *on
+                    && on != self.presentation
+                {
+                    self.set_presentation(on);
+                }
+            }
             Command::Say { .. }
             | Command::Ask { .. }
             | Command::Memory { .. }
@@ -546,8 +614,12 @@ impl Core {
             self.config.voice.copy_live(&new.voice);
             self.config.assistant_name.clone_from(&new.assistant_name);
             self.conv.set_follow_up(services::follow_up(&self.config));
-            self.voice(VoiceCmd::Tune(services::voice_tuning(&self.config)));
+            self.voice(VoiceCmd::Tune(services::voice_tuning(
+                &self.config,
+                self.presentation,
+            )));
         }
+        self.config.presentation = new.presentation.clone();
         if plan.agent {
             self.config.agent = new.agent.clone();
             self.conv.set_agent(new.agent.clone());

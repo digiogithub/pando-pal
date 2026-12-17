@@ -73,6 +73,9 @@ pub struct Tuning {
     /// Phrases that start listening. Empty = off; otherwise the microphone stays open and
     /// everything said is checked locally by `pando-stt` (nothing is stored).
     pub wake_phrases: Vec<String>,
+    /// Command phrases heard as a whole utterance while nobody is being listened to
+    /// (presentation mode). Non-empty keeps the microphone open like `wake_phrases`.
+    pub commands: Vec<String>,
 }
 
 impl Default for Tuning {
@@ -81,6 +84,7 @@ impl Default for Tuning {
             keywords: vec!["Pando".into()],
             end_of_speech: Duration::from_millis(1200),
             wake_phrases: Vec::new(),
+            commands: Vec::new(),
         }
     }
 }
@@ -154,6 +158,8 @@ pub enum VoiceEvent {
     Wake,
     /// Listening ended by itself: nobody spoke in the time given (no transcript follows).
     NoSpeech,
+    /// A whole utterance was one of [`Tuning::commands`] (the phrase as configured).
+    Command(String),
     /// Normalised microphone level 0..=1, about 25 Hz while listening.
     MicLevel(f32),
     /// Normalised output level 0..=1, about 30 Hz while speaking (a final 0.0 when it stops).

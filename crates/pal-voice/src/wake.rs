@@ -104,6 +104,31 @@ pub fn strip_wake<'a>(text: &'a str, phrases: &[String]) -> &'a str {
     after_phrase(text, phrases, |n| n * 2 / 5).unwrap_or(text)
 }
 
+/// The command phrase the whole utterance is (presentation mode: "siguiente", "anterior").
+/// Words are folded and joined, so "pantalla  en negro." matches "pantalla en negro"; one
+/// wrong letter is tolerated from [`FUZZY_MIN_LETTERS`] letters on. Anything said around the
+/// command means it was not one.
+#[must_use]
+pub fn match_command<'a>(text: &str, commands: &'a [String]) -> Option<&'a String> {
+    let heard: String = text.split_whitespace().map(fold).collect();
+    if heard.is_empty() {
+        return None;
+    }
+    commands
+        .iter()
+        .filter_map(|c| {
+            let target: String = c.split_whitespace().map(fold).collect();
+            let letters = target.chars().count();
+            if letters < MIN_LETTERS {
+                return None;
+            }
+            let errors = distance(&heard, &target);
+            (errors <= usize::from(letters >= FUZZY_MIN_LETTERS)).then_some((errors, c))
+        })
+        .min_by_key(|(e, _)| *e)
+        .map(|(_, c)| c)
+}
+
 /// Biasing keywords for the check: the phrases and their last words (the names).
 #[must_use]
 pub fn keywords(phrases: &[String]) -> Vec<String> {
@@ -121,6 +146,34 @@ pub fn keywords(phrases: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn commands_are_whole_utterances() {
+        let cmds: Vec<String> = ["siguiente", "anterior", "pantalla en negro"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(
+            match_command("Siguiente.", &cmds).map(String::as_str),
+            Some("siguiente")
+        );
+        assert_eq!(
+            match_command("siguente", &cmds).map(String::as_str),
+            Some("siguiente")
+        );
+        assert_eq!(
+            match_command("Pantalla en negro", &cmds).map(String::as_str),
+            Some("pantalla en negro")
+        );
+        assert_eq!(
+            match_command("anterior", &cmds).map(String::as_str),
+            Some("anterior")
+        );
+        assert!(match_command("la siguiente diapositiva habla de costes", &cmds).is_none());
+        assert!(match_command("", &cmds).is_none());
+        // One wrong letter is tolerated ("interior"), two are not.
+        assert!(match_command("exterior", &cmds).is_none());
+    }
 
     fn phrases() -> Vec<String> {
         vec!["Hola Pando".to_owned(), "Hola Pips".to_owned()]

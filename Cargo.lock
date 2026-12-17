@@ -4642,6 +4642,8 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "voice-proto",
+ "wayland-client",
+ "wayland-protocols-misc",
 ]
 
 [[package]]

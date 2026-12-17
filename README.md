@@ -178,6 +178,14 @@ started by the wake phrase are chat turns: they refuse every permission request.
 Pando can keep its dangerous-command check under auto-approve over its API, dangerous
 commands are auto-approved in agent turns too.
 
+Presentation mode: `pal presentation on` (`off` to stop). While it is on, Pal listens for a
+few commands said on their own ("siguiente", "anterior", "página siguiente", "página
+anterior", "empieza la presentación", "pantalla completa", "sal de la presentación",
+"pantalla en negro") and sends the matching key to the focused window when its app is in
+`[presentation] apps`; answers are not spoken. Keys use COSMIC's virtual keyboard
+(`zwp_virtual_keyboard_v1`), so nothing extra is needed. Each key is logged in
+`actions.log`.
+
 Settings window: `pal settings` (or the tray's "Settings…") starts `pal-settings`, a
 libcosmic window in its own process (the `pal-settings` binary must sit next to `pal` or be
 on `PATH`). Pages: Appearance (colour with a live preview), Voice (workers found, voice,

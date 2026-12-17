@@ -76,6 +76,7 @@ impl ReloadPlan {
         probe.decision = old.decision.clone();
         probe.pando_serve = old.pando_serve.clone();
         probe.agent = old.agent.clone();
+        probe.presentation = old.presentation.clone();
         probe.hotkey_help.clone_from(&old.hotkey_help);
         if probe != *old {
             plan.restart.push("other settings");

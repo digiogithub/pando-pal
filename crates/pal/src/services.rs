@@ -89,12 +89,13 @@ pub fn voice_config(cfg: &Config) -> Result<pal_voice::VoiceConfig, String> {
     let mut vc = pal_voice::VoiceConfig::new(stt, tts, models_dir(v.models_dir.as_deref()));
     vc.voice.clone_from(&v.voice);
     vc.language.clone_from(&v.language);
-    vc.tuning = voice_tuning(cfg);
+    vc.tuning = voice_tuning(cfg, false);
     Ok(vc)
 }
 
 /// The part of the voice configuration that applies live.
-pub fn voice_tuning(cfg: &Config) -> pal_voice::Tuning {
+/// `presentation`: also listen for the presentation command phrases.
+pub fn voice_tuning(cfg: &Config, presentation: bool) -> pal_voice::Tuning {
     let mut keywords = vec!["Pando".to_owned()];
     let name = cfg.assistant_name.trim();
     if !name.is_empty() && name != "Pando" {
@@ -104,6 +105,11 @@ pub fn voice_tuning(cfg: &Config) -> pal_voice::Tuning {
         keywords,
         end_of_speech: Duration::from_millis(cfg.voice.end_of_speech_ms.clamp(200, 5000)),
         wake_phrases: cfg.voice.active_wake_phrases(),
+        commands: if presentation {
+            crate::presentation::phrases()
+        } else {
+            Vec::new()
+        },
     }
 }
 

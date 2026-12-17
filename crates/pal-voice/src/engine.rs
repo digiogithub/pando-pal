@@ -405,7 +405,9 @@ impl Engine {
     /// Nobody is being listened to: wait for a wake phrase, or close the microphone.
     fn rest_mic(&mut self) {
         self.guard.reset();
-        if self.cfg.tuning.wake_phrases.is_empty() || self.stt_fatal {
+        if (self.cfg.tuning.wake_phrases.is_empty() && self.cfg.tuning.commands.is_empty())
+            || self.stt_fatal
+        {
             if self.mic_open {
                 self.backend.stop_capture();
                 self.mic_open = false;
@@ -548,7 +550,7 @@ impl Engine {
                     id,
                     pcm,
                     lang: Some(self.cfg.language.clone()),
-                    keywords: wake::keywords(&self.cfg.tuning.wake_phrases),
+                    keywords: check_keywords(&self.cfg.tuning),
                     word_ts: false,
                 });
             }
@@ -559,6 +561,16 @@ impl Engine {
         let Some((_, sent)) = self.guard.check.take() else {
             return;
         };
+        if sent < WAKE_SAMPLES
+            && let Some(cmd) = wake::match_command(text, &self.cfg.tuning.commands)
+        {
+            tracing::info!(command = %cmd, "command phrase heard");
+            let cmd = cmd.clone();
+            self.guard.buf.clear();
+            self.guard.reset();
+            self.emit(VoiceEvent::Command(cmd)).await;
+            return;
+        }
         let Some(rest) = wake::match_wake(text, &self.cfg.tuning.wake_phrases) else {
             if self.guard.vad.ended() {
                 self.guard.reset();
@@ -815,4 +827,15 @@ impl Engine {
             self.emit_level(VoiceEvent::SpeechLevel(0.0));
         }
     }
+}
+
+/// Biasing keywords for the guard's check: the wake phrases and the command phrases.
+fn check_keywords(t: &Tuning) -> Vec<String> {
+    let mut out = wake::keywords(&t.wake_phrases);
+    for c in &t.commands {
+        if !out.contains(c) {
+            out.push(c.clone());
+        }
+    }
+    out
 }
