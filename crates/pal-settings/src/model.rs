@@ -60,6 +60,14 @@ pub struct Form {
     pub exclude_apps: Vec<String>,
     /// `memory.log_utterances` (false = learning paused).
     pub log_utterances: bool,
+    /// `[agent] enabled`.
+    pub agent_enabled: bool,
+    /// `[agent] click`: a click starts an agent turn.
+    pub agent_click: bool,
+    /// `[agent] confirm_phrase`.
+    pub confirm_phrase: String,
+    /// `[presentation] apps`.
+    pub presentation_apps: Vec<String>,
 }
 
 /// Why the form cannot be saved.
@@ -71,6 +79,8 @@ pub enum FormError {
     Voice,
     #[error("the wake phrase is on: write at least one phrase, each with 3 letters or more")]
     WakePhrase,
+    #[error("the confirm phrase needs 3 letters or more")]
+    ConfirmPhrase,
 }
 
 impl Form {
@@ -91,6 +101,10 @@ impl Form {
             send_title: c.context.send_title,
             exclude_apps: c.context.exclude_apps.clone(),
             log_utterances: c.memory.log_utterances,
+            agent_enabled: c.agent.enabled,
+            agent_click: c.agent.click,
+            confirm_phrase: c.agent.confirm_phrase.clone(),
+            presentation_apps: c.presentation.apps.clone(),
         }
     }
 
@@ -118,7 +132,15 @@ impl Form {
         {
             return Err(FormError::WakePhrase);
         }
+        let confirm = self.confirm_phrase.trim();
+        if confirm.chars().filter(|c| c.is_alphanumeric()).count() < MIN_WAKE_LETTERS {
+            return Err(FormError::ConfirmPhrase);
+        }
         let mut c = base.clone();
+        c.agent.enabled = self.agent_enabled;
+        c.agent.click = self.agent_click;
+        confirm.clone_into(&mut c.agent.confirm_phrase);
+        c.presentation.apps = normalise_apps(&self.presentation_apps);
         c.assistant_name = non_empty(self.assistant_name.trim())
             .unwrap_or_else(|| pal_config::DEFAULT_ASSISTANT_NAME.to_owned());
         c.voice.wake_enabled = self.wake_enabled;
@@ -212,6 +234,22 @@ impl Form {
         }
         self.exclude_apps.push(id.to_owned());
         true
+    }
+
+    /// Adds an app to `[presentation] apps`; `false` when empty or already there.
+    pub fn add_presentation_app(&mut self, app: &str) -> bool {
+        let id = app.trim();
+        if id.is_empty() || self.presentation_apps.iter().any(|a| a == id) {
+            return false;
+        }
+        self.presentation_apps.push(id.to_owned());
+        true
+    }
+
+    pub fn remove_presentation_app(&mut self, index: usize) {
+        if index < self.presentation_apps.len() {
+            self.presentation_apps.remove(index);
+        }
     }
 
     pub fn remove_excluded(&mut self, index: usize) {
@@ -537,6 +575,25 @@ pub fn forget_key(id: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_and_presentation_roundtrip() -> Result<(), FormError> {
+        let base = Config::default();
+        let mut f = Form::from_config(&base);
+        assert!(!f.agent_enabled && f.agent_click);
+        f.agent_enabled = true;
+        f.confirm_phrase = "  adelante pips ".into();
+        assert!(f.add_presentation_app("org.gnome.Papers"));
+        assert!(!f.add_presentation_app("org.gnome.Papers"));
+        let c = f.apply(&base)?;
+        assert!(c.agent.enabled);
+        assert_eq!(c.agent.confirm_phrase, "adelante pips");
+        assert!(c.presentation.apps.contains(&"org.gnome.Papers".to_owned()));
+        assert!(restart_needed(&base, &c).is_empty(), "applies live");
+        f.confirm_phrase = "si".into();
+        assert_eq!(f.apply(&base), Err(FormError::ConfirmPhrase));
+        Ok(())
+    }
 
     fn choice(id: &str, name: &str) -> pal_ipc::ModelChoice {
         pal_ipc::ModelChoice {

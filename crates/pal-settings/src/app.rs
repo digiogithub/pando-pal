@@ -29,17 +29,21 @@ pub enum Page {
     Voice,
     Pando,
     Context,
+    Agent,
+    Presentation,
     Memory,
     Hotkey,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 9] = [
         Page::Appearance,
         Page::Voice,
         Page::Pando,
         Page::Context,
+        Page::Agent,
+        Page::Presentation,
         Page::Memory,
         Page::Hotkey,
         Page::About,
@@ -51,6 +55,8 @@ impl Page {
             Page::Voice => "Voice",
             Page::Pando => "Pando",
             Page::Context => "Context",
+            Page::Agent => "Agent",
+            Page::Presentation => "Presentation",
             Page::Memory => "Memory",
             Page::Hotkey => "Hotkey",
             Page::About => "About",
@@ -63,6 +69,8 @@ impl Page {
             Page::Voice => "audio-input-microphone-symbolic",
             Page::Pando => "network-server-symbolic",
             Page::Context => "view-reveal-symbolic",
+            Page::Agent => "system-run-symbolic",
+            Page::Presentation => "x-office-presentation-symbolic",
             Page::Memory => "drive-harddisk-symbolic",
             Page::Hotkey => "input-keyboard-symbolic",
             Page::About => "help-about-symbolic",
@@ -109,6 +117,14 @@ pub enum Message {
     AddApp,
     RemoveApp(usize),
     LogUtterances(bool),
+    AgentEnabled(bool),
+    AgentClick(bool),
+    ConfirmPhrase(String),
+    /// Presentation mode on/off right now (IPC, not saved).
+    PresentationNow(bool),
+    NewPresentationApp(String),
+    AddPresentationApp,
+    RemovePresentationApp(usize),
     Save,
     Revert,
     Saved(Result<String, String>),
@@ -144,6 +160,7 @@ pub struct App {
     folder_name: String,
     folder_path: String,
     new_app: String,
+    new_presentation_app: String,
     export_path: String,
     /// Result of the last action (save, forget, export, copy).
     notice: Option<String>,
@@ -582,6 +599,119 @@ impl App {
         .into()
     }
 
+    fn page_agent(&self) -> Element<'_, Message> {
+        let mode = settings::section()
+            .title("Agent mode")
+            .add(
+                settings::item::builder("Allow agent turns")
+                    .description(
+                        "Pando's tools (shell, web, sub-agents, desktop control) run without \
+                         asking for each call. Chat turns refuse every permission request.",
+                    )
+                    .toggler(self.form.agent_enabled, Message::AgentEnabled),
+            )
+            .add(
+                settings::item::builder("A click on the character starts an agent turn")
+                    .description(
+                        "Also the tray's Talk and `pal talk`. Wake-phrase turns stay chat turns \
+                         until the speaker check exists. Text: `pal ask --agent`.",
+                    )
+                    .toggler(self.form.agent_click, Message::AgentClick),
+            );
+        let confirm = settings::section().title("Confirmation").add(
+            settings::item::builder("Confirm phrase")
+                .description(
+                    "What you say to allow an action Pando never approves on its own \
+                     (dangerous commands, launching sub-agents). Anything else denies it.",
+                )
+                .control(
+                    widget::text_input("confirmo", &self.form.confirm_phrase)
+                        .on_input(Message::ConfirmPhrase)
+                        .width(Length::Fixed(220.0)),
+                ),
+        );
+        let state = match &self.status {
+            Ok(st) if !st.agent.is_empty() => format!("Daemon: agent {}", st.agent),
+            Ok(_) => "Daemon: agent mode not reported (older daemon)".to_owned(),
+            Err(e) => format!("Daemon: {e}"),
+        };
+        widget::column::with_children(vec![
+            mode.into(),
+            confirm.into(),
+            widget::text::body(state).into(),
+            widget::text::caption(
+                "Every agent turn, tool call and approval is logged to \
+                 ~/.local/state/pando-pal/actions.log. Until Pando can keep its \
+                 dangerous-command check under auto-approve, try agent mode in a test folder \
+                 (Pando page). Applies live when you save.",
+            )
+            .into(),
+        ])
+        .spacing(12)
+        .into()
+    }
+
+    fn page_presentation(&self) -> Element<'_, Message> {
+        let (on, state) = match &self.status {
+            Ok(st) => (
+                st.presentation.starts_with("on"),
+                if st.presentation.is_empty() {
+                    "not reported (older daemon)".to_owned()
+                } else {
+                    st.presentation.clone()
+                },
+            ),
+            Err(e) => (false, e.clone()),
+        };
+        let now = settings::section().title("Presentation mode").add(
+            settings::item::builder("On")
+                .description(format!(
+                    "Say \"siguiente\", \"anterior\", \"página siguiente\", \"empieza la \
+                     presentación\", \"sal de la presentación\" or \"pantalla en negro\" on \
+                     its own: Pal sends the key to the focused window. Answers are not spoken. \
+                     Now: {state}."
+                ))
+                .toggler(on, Message::PresentationNow),
+        );
+        let mut apps = settings::section().title("Apps that receive keys");
+        if self.form.presentation_apps.is_empty() {
+            apps = apps.add(settings::item(
+                "None: no key is ever sent",
+                widget::Space::new(),
+            ));
+        }
+        for (i, app) in self.form.presentation_apps.iter().enumerate() {
+            apps = apps.add(settings::item(
+                app.as_str(),
+                widget::button::destructive("Remove").on_press(Message::RemovePresentationApp(i)),
+            ));
+        }
+        apps = apps.add(settings::item_row(vec![
+            widget::text_input(
+                "part of an app id, e.g. libreoffice",
+                &self.new_presentation_app,
+            )
+            .on_input(Message::NewPresentationApp)
+            .on_submit(|_| Message::AddPresentationApp)
+            .width(Length::Fill)
+            .into(),
+            widget::button::standard("Add")
+                .on_press(Message::AddPresentationApp)
+                .into(),
+        ]));
+        widget::column::with_children(vec![
+            now.into(),
+            apps.into(),
+            widget::text::caption(
+                "The switch applies at once. The app list applies live when you save; a key \
+                 goes to the focused window only when its app id contains one of these.",
+            )
+            .into(),
+        ])
+        .spacing(12)
+        .into()
+    }
+
     fn page_memory(&self) -> Element<'_, Message> {
         let learning = settings::section().title("Learning").add(
             settings::item::builder("Learn from what I say")
@@ -797,6 +927,7 @@ impl cosmic::Application for App {
             folder_name: String::new(),
             folder_path: String::new(),
             new_app: String::new(),
+            new_presentation_app: String::new(),
             export_path: DEFAULT_EXPORT.to_owned(),
             notice: flags
                 .load_error
@@ -905,6 +1036,28 @@ impl cosmic::Application for App {
             }
             Message::RemoveApp(i) => self.form.remove_excluded(i),
             Message::LogUtterances(b) => self.form.log_utterances = b,
+            Message::AgentEnabled(b) => self.form.agent_enabled = b,
+            Message::AgentClick(b) => self.form.agent_click = b,
+            Message::ConfirmPhrase(s) => self.form.confirm_phrase = s,
+            Message::PresentationNow(on) => {
+                return blocking(
+                    move || ipc(Command::Presentation { on: Some(on) }),
+                    |r| {
+                        Message::Status(r.and_then(|resp| {
+                            resp.state
+                                .map(Box::new)
+                                .ok_or_else(|| "no state in reply".to_owned())
+                        }))
+                    },
+                );
+            }
+            Message::NewPresentationApp(s) => self.new_presentation_app = s,
+            Message::AddPresentationApp => {
+                if self.form.add_presentation_app(&self.new_presentation_app) {
+                    self.new_presentation_app.clear();
+                }
+            }
+            Message::RemovePresentationApp(i) => self.form.remove_presentation_app(i),
             Message::Save => return self.save(),
             Message::Revert => {
                 self.form = Form::from_config(&self.saved);
@@ -991,6 +1144,8 @@ impl cosmic::Application for App {
             Page::Voice => self.page_voice(),
             Page::Pando => self.page_pando(),
             Page::Context => self.page_context(),
+            Page::Agent => self.page_agent(),
+            Page::Presentation => self.page_presentation(),
             Page::Memory => self.page_memory(),
             Page::Hotkey => self.page_hotkey(),
             Page::About => self.page_about(),

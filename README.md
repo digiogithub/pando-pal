@@ -190,7 +190,8 @@ Settings window: `pal settings` (or the tray's "Settings…") starts `pal-settin
 libcosmic window in its own process (the `pal-settings` binary must sit next to `pal` or be
 on `PATH`). Pages: Appearance (colour with a live preview), Voice (workers found, voice,
 language, assistant name, wake phrase, end-of-speech pause, follow-up), Pando (folder, endpoint, model, connection status), Context (window
-title toggle, excluded apps), Memory (facts, aliases, shortcuts; delete facts; export JSON;
+title toggle, excluded apps), Agent (agent mode, click, confirm phrase), Presentation
+(on/off switch, apps that receive keys), Memory (facts, aliases, shortcuts; delete facts; export JSON;
 pause learning), Hotkey (how to bind `pal talk`) and About. Save writes `config.toml` and
 asks the daemon to reload it: colour, how Pal listens, context, pause learning and everything about
 Pando apply at once; voice, language and memory on/off apply after restarting `pal daemon` (the window says so).

@@ -81,8 +81,9 @@ Rules for AI agents working in this repository.
 - `crates/pal-settings/` — the `pal-settings` binary (libcosmic, separate process, Q4):
   `model.rs` (pure view-model: `Form` <-> `Config`, restart rules, worker/models/voices
   lookup for display, memory export parsing; unit-tested), `preview.rs` (character preview
-  via pal-character), `app.rs` (cosmic `Application`, nav bar pages, IPC on tokio's blocking
-  pool), `main.rs`. libcosmic is a git dependency pinned to one rev with
+  via pal-character), `app.rs` (cosmic `Application`, nav bar pages incl. Agent and
+  Presentation, IPC on tokio's blocking pool; the presentation switch is a live IPC
+  `presentation` call, not a saved field), `main.rs`. libcosmic is a git dependency pinned to one rev with
   `default-features = false, features = ["wayland", "tokio", "xdg-portal"]` (portal = folder
   chooser; no a11y, dbus-config, x11); bump deliberately. It never links pal-memory or the voice crates: memory is read
   and edited over IPC (`memory export` / `forget #id`).

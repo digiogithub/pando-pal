@@ -23,6 +23,9 @@ versions follow semantic versioning.
   browsers, PDF viewers by default). No wake phrase needed for these commands; answers are
   not spoken while it is on. Keys go through COSMIC's virtual keyboard; nothing to install.
 
+- **Settings pages** "Agent" (turn agent mode on, click behaviour, confirm phrase) and
+  "Presentation" (switch it on or off, apps that receive keys).
+
 ### Changed
 
 - In a chat turn Pal now refuses Pando's permission requests instead of leaving the run
