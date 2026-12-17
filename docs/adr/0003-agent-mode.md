@@ -48,14 +48,15 @@ click or a wake phrase, which gives a natural point to decide how much a turn ma
 - Runs resumed after a delegation use Pal's session and ask again once the agent turn has
   ended (Pando keeps that as the safe default).
 - The speaker check is a filter, not authentication: recordings of the user pass.
-- Pando side (branch `feat/session-explicit-approval`, 2026-12-17, not released): Pal sends
-  `explicitApproval: true` with every auto-approve call; dangerous `bash` and every mesnada
+- Pando side (released in Pando v1.14.0, 2026-12-17): Pal sends
+  `explicitApproval: true` with every auto-approve call (a Pando that does not report it
+  gets no auto-approve); dangerous `bash` and every mesnada
   spawn/swarm then reach Pal as `require_explicit_approval` requests (confirm phrase in
   agent turns, denied in chat turns). Limits recorded from `claude@pando`:
   1. "Chat denies every request" is not "chat executes nothing": one simple command from
      Pando's read-only list (`ls`, `echo`, `env` …) skips the prompt, and with Pando's full
      sandbox on, ordinary `bash` is auto-approved too. Chains, pipes, subshells and
-     substitutions (`echo x; y`) ask since Pando commit 6e491832 (same branch, not released).
+     substitutions (`echo x; y`) ask since Pando v1.14.0 (commit 72b976be).
   2. The dangerous list is short (`rm -rf /`-style, `sudo`, `dd if=`, `mkfs`, `wipefs` …);
      `git push` is not on it. Extend it with `goal.dangerousPatterns` in Pando's config.
   3. Once approved, a sub-agent on a CLI engine is unrestricted.
