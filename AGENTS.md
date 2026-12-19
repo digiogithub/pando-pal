@@ -74,7 +74,10 @@ Rules for AI agents working in this repository.
 - `crates/pal-tracker/` — COSMIC toplevel tracker thread + pure perch logic (`perch.rs`).
 - Dependency rule: `pal-character`, `pal-overlay`, `pal-tracker` never depend on each other;
   only `pal` depends on all three.
-- `crates/pal-config/` — `config.toml` schema with defaults, load/create.
+- `crates/pal-config/` — `config.toml` schema with defaults, load/create. `size` (percent,
+  20..=100, `Config::size_factor`) scales the character: `pal_overlay::OverlayConfig::size`
+  shrinks the surface, the feet and the hit region and renders the scene at `scale × size`;
+  `OverlayCommand::SetSize` applies it live (surface recreated, feet kept).
 - `crates/pal-ipc/` — the IPC protocol v1 (`Command`, `Response`, `State`, encode/decode,
   socket paths) and the blocking client; `pal`'s `ipc.rs` / `client.rs` re-export it so the
   daemon keeps `crate::ipc::*`. Shared by `pal` and `pal-settings`.

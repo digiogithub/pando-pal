@@ -38,6 +38,8 @@ pub fn colour_label(c: Colour) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form {
     pub colour: Colour,
+    /// Character size in percent (`MIN_SIZE_PERCENT`..=100).
+    pub size: u8,
     pub voice: String,
     /// Voice inside a multi-voice model (Phonon name, Supertonic id); empty = default.
     pub speaker: String,
@@ -95,9 +97,17 @@ pub enum FormError {
 }
 
 impl Form {
+    /// Size from the slider (percent, rounded, clamped).
+    pub fn set_size(&mut self, percent: f64) {
+        self.size = percent
+            .round()
+            .clamp(f64::from(pal_config::MIN_SIZE_PERCENT), 100.0) as u8;
+    }
+
     pub fn from_config(c: &Config) -> Self {
         Self {
             colour: c.colour,
+            size: c.size.clamp(pal_config::MIN_SIZE_PERCENT, 100),
             voice: c.voice.voice.clone(),
             speaker: c.voice.speaker.clone(),
             language: c.voice.language.clone(),
@@ -167,6 +177,7 @@ impl Form {
         c.voice.wake_phrases = phrases;
         c.voice.follow_up_secs = self.follow_up_secs.min(pal_config::MAX_FOLLOW_UP_SECS);
         c.colour = self.colour;
+        c.size = self.size.clamp(pal_config::MIN_SIZE_PERCENT, 100);
         c.voice.voice = voice.to_owned();
         self.speaker.trim().clone_into(&mut c.voice.speaker);
         c.voice.language = self.language.trim().to_owned();
@@ -301,7 +312,7 @@ fn normalise_apps(apps: &[String]) -> Vec<String> {
 }
 
 /// Sections of `new` that the daemon only picks up after a restart (mirrors `pal`'s
-/// `reload_config`: colour, how Pal listens, context, pause learning and everything about Pando are live).
+/// `reload_config`: colour, size, how Pal listens, context, pause learning and everything about Pando are live).
 pub fn restart_needed(saved: &Config, new: &Config) -> Vec<&'static str> {
     let mut out = Vec::new();
     if saved.voice.needs_restart(&new.voice) {
@@ -718,6 +729,7 @@ mod tests {
         let base = Config::default();
         let mut f = Form::from_config(&base);
         f.colour = Colour::Lila;
+        f.size = 35;
         f.voice = " piper-es_MX-ald-medium ".to_owned();
         f.language = "en".to_owned();
         f.set_end_of_speech(812.0);
@@ -730,6 +742,7 @@ mod tests {
         f.log_utterances = false;
         let c = f.apply(&base)?;
         assert_eq!(c.colour, Colour::Lila);
+        assert_eq!(c.size, 35);
         assert_eq!(c.voice.voice, "piper-es_MX-ald-medium");
         assert_eq!(c.voice.language, "en");
         assert_eq!(c.voice.end_of_speech_ms, 800);

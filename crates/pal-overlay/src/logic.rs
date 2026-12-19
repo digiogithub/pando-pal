@@ -147,6 +147,19 @@ pub(crate) struct IRect {
     pub h: i32,
 }
 
+/// Scales hit rectangles (canvas coordinates) by the overlay's size factor.
+pub(crate) fn scale_rects(rects: &[tiny_skia::Rect], k: f32) -> Vec<tiny_skia::Rect> {
+    if (k - 1.0).abs() < f32::EPSILON {
+        return rects.to_vec();
+    }
+    rects
+        .iter()
+        .filter_map(|r| {
+            tiny_skia::Rect::from_xywh(r.x() * k, r.y() * k, r.width() * k, r.height() * k)
+        })
+        .collect()
+}
+
 /// Rounds hit rectangles outward to whole logical pixels, dropping empty ones.
 pub(crate) fn quantize_region(rects: &[tiny_skia::Rect]) -> Vec<IRect> {
     rects
@@ -216,6 +229,31 @@ pub(crate) fn frame_interval(fps: u32) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn hit_rects_follow_the_size() {
+        let r = [
+            tiny_skia::Rect::from_xywh(10.0, 20.0, 40.0, 80.0).unwrap_or_else(|| unreachable!())
+        ];
+        assert_eq!(scale_rects(&r, 1.0), r.to_vec());
+        let half = scale_rects(&r, 0.5);
+        assert_eq!(half.len(), 1);
+        assert!((half[0].x() - 5.0).abs() < 1e-4 && (half[0].bottom() - 50.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn size_is_clamped() {
+        assert!((crate::clamp_size(0.05) - crate::MIN_SIZE).abs() < f32::EPSILON);
+        assert!((crate::clamp_size(3.0) - 1.0).abs() < f32::EPSILON);
+        assert!((crate::clamp_size(f32::NAN) - 1.0).abs() < f32::EPSILON);
+        let c = crate::OverlayConfig {
+            size: 0.5,
+            ..Default::default()
+        };
+        assert!((c.side() - 96.0).abs() < 1e-4);
+        assert_eq!(c.scaled_feet(), (48.0, 88.0));
+    }
+
     use super::*;
 
     const FEET: (f32, f32) = (96.0, 176.0);

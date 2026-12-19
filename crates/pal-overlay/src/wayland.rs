@@ -56,6 +56,7 @@ use wayland_protocols::wp::{
 use crate::logic::{
     self, Gesture, GestureEvent, IRect, MOVE_FPS, Margin, REGION_TOLERANCE, buffer_side,
     frame_interval, margin_for_feet, quantize_region, region_changed, rgba_to_bgra_in_place,
+    scale_rects,
 };
 use crate::{OutputInfo, OverlayCommand, OverlayConfig, OverlayError, OverlayEvent, Scene};
 
@@ -131,6 +132,8 @@ struct App {
     surface: Option<PalSurface>,
     target_output: Option<String>,
     margin: Margin,
+    /// Last requested feet position (output, x, y), to keep it across a size change.
+    feet_at: Option<(String, f32, f32)>,
 
     pointer: Option<wl_pointer::WlPointer>,
     gesture: Option<Gesture>,
@@ -203,7 +206,7 @@ fn setup(
         frac_mgr.is_some()
     );
 
-    let side = cfg.canvas.round().max(1.0) as u32;
+    let side = cfg.side().round().max(1.0) as u32;
     let pool = SlotPool::new((side * side * 4) as usize * BUFFERS, &shm)
         .map_err(|e| OverlayError::Setup(format!("shm pool: {e}")))?;
 
@@ -230,6 +233,7 @@ fn setup(
         surface: None,
         target_output: None,
         margin: Margin::default(),
+        feet_at: None,
         pointer: None,
         gesture: None,
         timer: None,
@@ -282,6 +286,7 @@ impl App {
                 self.gesture = None;
             }
             OverlayCommand::MoveFeetTo { output, x, y } => self.move_feet(output, x, y),
+            OverlayCommand::SetSize(k) => self.set_size(k),
             OverlayCommand::WithScene(f) => {
                 f(self.scene.as_mut());
                 self.dirty = true;
@@ -427,9 +432,27 @@ impl App {
         self.ensure_timer();
     }
 
+    fn set_size(&mut self, size: f32) {
+        let size = crate::clamp_size(size);
+        if (size - crate::clamp_size(self.cfg.size)).abs() < f32::EPSILON {
+            return;
+        }
+        tracing::debug!("size {size}");
+        self.cfg.size = size;
+        self.side = self.cfg.side().round().max(1.0) as u32;
+        if let Some((output, x, y)) = self.feet_at.clone() {
+            let bounds = self.output_bounds(&output);
+            self.margin = margin_for_feet(x, y, self.cfg.scaled_feet(), self.cfg.side(), bounds);
+        }
+        if self.surface.is_some() {
+            self.recreate_surface();
+        }
+    }
+
     fn move_feet(&mut self, output: String, x: f32, y: f32) {
         let bounds = self.output_bounds(&output);
-        let margin = margin_for_feet(x, y, self.cfg.feet, self.cfg.canvas, bounds);
+        let margin = margin_for_feet(x, y, self.cfg.scaled_feet(), self.cfg.side(), bounds);
+        self.feet_at = Some((output.clone(), x, y));
         self.margin = margin;
         self.last_move = Some(Instant::now());
         let switch = self
@@ -561,7 +584,9 @@ impl App {
                 tracing::warn!("buffer size mismatch ({px}x{px})");
                 return false;
             };
-            self.scene.render(&mut pixmap, px as f32 / canvas_logical);
+            let size = crate::clamp_size(self.cfg.size);
+            self.scene
+                .render(&mut pixmap, px as f32 / canvas_logical * size);
         }
         rgba_to_bgra_in_place(data);
 
@@ -574,7 +599,8 @@ impl App {
             _ => surface.set_buffer_scale(scale as i32),
         }
 
-        let rects = quantize_region(&self.scene.hit_region());
+        let size = crate::clamp_size(self.cfg.size);
+        let rects = quantize_region(&scale_rects(&self.scene.hit_region(), size));
         if region_changed(s.region.as_deref(), &rects, REGION_TOLERANCE) {
             match Region::new(&self.compositor) {
                 Ok(region) => {
@@ -788,7 +814,7 @@ impl PointerHandler for App {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        let feet = self.cfg.feet;
+        let feet = self.cfg.scaled_feet();
         // Motion is coalesced: only the last DragMove of a frame is emitted.
         let mut pending_move = None;
         for ev in events {

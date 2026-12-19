@@ -878,6 +878,12 @@ impl Core {
         if plan.colour.is_some() {
             self.apply_palette(new.colour);
         }
+        self.config.size = new.size;
+        if plan.size.is_some()
+            && let Some(o) = &self.overlay
+        {
+            o.handle.send(OverlayCommand::SetSize(new.size_factor()));
+        }
         Ok(plan.summary())
     }
 
@@ -1173,7 +1179,11 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     // Overlay: optional (headless when it fails).
     let palette = palette_of(config.colour);
     let (scene, control) = CharacterScene::new(palette, u64::from(std::process::id()));
-    let overlay = match pal_overlay::spawn(OverlayConfig::default(), Box::new(scene)) {
+    let overlay_cfg = OverlayConfig {
+        size: config.size_factor(),
+        ..OverlayConfig::default()
+    };
+    let overlay = match pal_overlay::spawn(overlay_cfg, Box::new(scene)) {
         Ok((handle, events)) => {
             forward(
                 "pal-overlay-fwd",

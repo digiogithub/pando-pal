@@ -94,6 +94,7 @@ pub struct Flags {
 #[derive(Debug, Clone)]
 pub enum Message {
     Colour(Colour),
+    Size(f64),
     Voice(usize),
     Speaker(usize),
     Language(usize),
@@ -343,18 +344,31 @@ impl App {
                 Message::Colour,
             ));
         }
-        let side = preview::logical_size();
+        let side = preview::logical_size() * f32::from(self.form.size) / 100.0;
         let preview = widget::container(
             widget::image(self.preview.clone())
                 .width(Length::Fixed(side))
                 .height(Length::Fixed(side)),
         )
         .width(Length::Fill)
-        .align_x(Alignment::Center);
+        .height(Length::Fixed(preview::logical_size()))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::End);
+        let size = settings::section().title("Size").add(settings::item(
+            format!("{} % of the full size", self.form.size),
+            widget::slider(
+                f64::from(pal_config::MIN_SIZE_PERCENT)..=100.0,
+                f64::from(self.form.size),
+                Message::Size,
+            )
+            .step(5.0)
+            .width(Length::Fixed(220.0)),
+        ));
         widget::column::with_children(vec![
             preview.into(),
             colours.into(),
-            widget::text::caption("The colour applies live when you save.").into(),
+            size.into(),
+            widget::text::caption("Colour and size apply live when you save.").into(),
         ])
         .spacing(12)
         .into()
@@ -1235,6 +1249,7 @@ impl cosmic::Application for App {
                 self.form.colour = c;
                 self.preview = preview_handle(c);
             }
+            Message::Size(percent) => self.form.set_size(percent),
             Message::Voice(i) => {
                 if let Some(v) = self.voices.get(i) {
                     self.form.voice.clone_from(v);

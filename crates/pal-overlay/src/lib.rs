@@ -34,9 +34,11 @@ pub trait Scene: Send + 'static {
     fn step(&mut self, dt: f32) -> bool;
     /// Draw the canvas into `pixmap` (cleared to transparent, premultiplied RGBA). `pixmap`
     /// is `canvas × scale` pixels; apply `Transform::from_scale(scale, scale)` to draw in
-    /// logical canvas coordinates.
+    /// logical canvas coordinates. With a size factor below 1 the overlay passes
+    /// `scale × size` and a pixmap that only holds the scaled canvas.
     fn render(&self, pixmap: &mut tiny_skia::PixmapMut, scale: f32);
-    /// Clickable areas in canvas logical coordinates. Everything else is click-through.
+    /// Clickable areas in canvas logical coordinates (the overlay applies the size factor).
+    /// Everything else is click-through.
     fn hit_region(&self) -> Vec<Rect>;
 }
 
@@ -49,6 +51,33 @@ pub struct OverlayConfig {
     pub feet: (f32, f32),
     /// Frame rate while animating and not moving (60 fps while dragging or moving).
     pub idle_fps: u32,
+    /// Size factor applied to the canvas, the feet and the scene (see [`clamp_size`]).
+    pub size: f32,
+}
+
+impl OverlayConfig {
+    /// Logical side of the surface: `canvas × size`.
+    pub fn side(&self) -> f32 {
+        self.canvas * clamp_size(self.size)
+    }
+
+    /// The feet inside the scaled surface: `feet × size`.
+    pub fn scaled_feet(&self) -> (f32, f32) {
+        let k = clamp_size(self.size);
+        (self.feet.0 * k, self.feet.1 * k)
+    }
+}
+
+/// Smallest size factor the overlay accepts.
+pub const MIN_SIZE: f32 = 0.2;
+
+/// `size` clamped to `[MIN_SIZE, 1.0]` (1.0 when not finite).
+pub fn clamp_size(size: f32) -> f32 {
+    if size.is_finite() {
+        size.clamp(MIN_SIZE, 1.0)
+    } else {
+        1.0
+    }
 }
 
 impl Default for OverlayConfig {
@@ -57,6 +86,7 @@ impl Default for OverlayConfig {
             canvas: 192.0,
             feet: (96.0, 176.0),
             idle_fps: 30,
+            size: 1.0,
         }
     }
 }
@@ -76,6 +106,9 @@ pub enum OverlayCommand {
     /// A different output recreates the surface there. An unknown output name is remembered
     /// and applied when that output appears; meanwhile the compositor picks the output.
     MoveFeetTo { output: String, x: f32, y: f32 },
+    /// Change the size factor ([`OverlayConfig::size`]): the surface is recreated at the new
+    /// size with the feet where they were.
+    SetSize(f32),
     /// Run a closure on the scene, on the overlay thread, then redraw.
     WithScene(SceneFn),
     /// Redraw now (and resume stepping the scene).
@@ -95,6 +128,7 @@ impl std::fmt::Debug for OverlayCommand {
                 .field("x", x)
                 .field("y", y)
                 .finish(),
+            Self::SetSize(k) => f.debug_tuple("SetSize").field(k).finish(),
             Self::WithScene(_) => f.write_str("WithScene(..)"),
             Self::Redraw => f.write_str("Redraw"),
             Self::Quit => f.write_str("Quit"),

@@ -445,6 +445,9 @@ pub const DEFAULT_HOTKEY_HELP: &str =
 pub struct Config {
     /// Character colour.
     pub colour: Colour,
+    /// Character size in percent of the full size, from [`MIN_SIZE_PERCENT`] to 100.
+    /// Values outside that range are clamped (see [`Config::size_factor`]).
+    pub size: u8,
     /// How the assistant calls itself (sent to Pando with every question).
     pub assistant_name: String,
     /// Voice settings. The M1 form `voice = "<id>"` is still accepted.
@@ -484,6 +487,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             colour: Colour::default(),
+            size: 100,
             assistant_name: DEFAULT_ASSISTANT_NAME.to_owned(),
             voice: VoiceSettings::default(),
             pando_endpoint: None,
@@ -501,7 +505,15 @@ impl Default for Config {
     }
 }
 
+/// Smallest character size, in percent.
+pub const MIN_SIZE_PERCENT: u8 = 20;
+
 impl Config {
+    /// The character size as a factor in `[0.2, 1.0]`.
+    pub fn size_factor(&self) -> f32 {
+        f32::from(self.size.clamp(MIN_SIZE_PERCENT, 100)) / 100.0
+    }
+
     /// Parses a TOML document (missing fields take their defaults).
     pub fn parse(text: &str, path: &Path) -> Result<Self, ConfigError> {
         toml::from_str(text).map_err(|source| ConfigError::Parse {
@@ -799,6 +811,20 @@ mod tests {
             let c = Config::parse(&format!("colour = \"{}\"", col.as_str()), Path::new("x"))?;
             assert_eq!(c.colour, col);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn size_defaults_to_full_and_is_clamped() -> Result<(), ConfigError> {
+        let c = Config::parse("", Path::new("x"))?;
+        assert_eq!(c.size, 100);
+        assert!((c.size_factor() - 1.0).abs() < f32::EPSILON);
+        let c = Config::parse("size = 50\n", Path::new("x"))?;
+        assert!((c.size_factor() - 0.5).abs() < f32::EPSILON);
+        let c = Config::parse("size = 5\n", Path::new("x"))?;
+        assert!((c.size_factor() - 0.2).abs() < f32::EPSILON);
+        let c = Config::parse("size = 250\n", Path::new("x"))?;
+        assert!((c.size_factor() - 1.0).abs() < f32::EPSILON);
         Ok(())
     }
 
