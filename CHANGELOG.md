@@ -5,6 +5,11 @@ versions follow semantic versioning.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-19
+
+- **Character size**: Settings → Appearance → Size (slider, 20 % to 100 %), or `size = 60`
+  in `config.toml`. The overlay surface and its clickable area shrink with the character;
+  it applies live on save (`reload_config`).
 - Phonon voices (Gradium): set `[voice] voice` to a Phonon checkpoint folder
   (`~/.local/share/pando-pal/voices/phonon-40m-es`) and `speaker` to one of its voices
   (`Iker`). Pal starts Phonon's `ptts-openai-server` on a loopback port and speaks through its
