@@ -69,6 +69,12 @@ Rules for AI agents working in this repository.
   protocol, socket paths), `client.rs` (blocking IPC client, exit codes), `doctor.rs`
   (environment report; exercises the reused pando-assistant crates).
 - `crates/pal-character/` — pure character model: states, springs, tiny-skia render, SVG export.
+  `form.rs`: the `Form`s (classic, cell, wisp, bot, waves, constellation, lumen). Every form
+  shares the springs and the `pal` transform; a form only gives the outline (= hit region),
+  `BodyStyle`, `Face` and extra `Layer`s. SVG export (`to_svg`, icons) draws the classic
+  layers only. Eyeball them with `cargo run -p pal-character --example form_sheet -- out.png
+  [palette] [time]`. Config `shape` (`pal_config::Shape`, same names) maps to it in
+  `tray::form_of`; it applies live (`SceneParams::form`, `ReloadPlan::shape`).
 - `crates/pal-overlay/` — SCTK layer-shell surface on its own thread; renders a `Scene`,
   reports pointer gestures and outputs. Starts hidden; `Hide` destroys the surface.
 - `crates/pal-tracker/` — COSMIC toplevel tracker thread + pure perch logic (`perch.rs`).

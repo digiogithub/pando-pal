@@ -5,6 +5,11 @@ versions follow semantic versioning.
 
 ## [Unreleased]
 
+- **Character shape**: Settings → Appearance → Shape, or `shape = "lumen"` in
+  `config.toml`: classic, cell, wisp (will-o'-the-wisp), bot, waves, constellation and
+  lumen. Waves, constellation and lumen have no face: the state shows in their motion. The
+  tray icon and the settings preview follow the shape; it applies live on save.
+
 ## [0.4.0] — 2026-12-19
 
 - **Character size**: Settings → Appearance → Size (slider, 20 % to 100 %), or `size = 60`

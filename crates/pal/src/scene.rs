@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use pal_character::{CharState, Character, Inputs, Palette};
+use pal_character::{CharState, Character, Form, Inputs, Palette};
 use pal_overlay::{OverlayCommand, Rect, Scene, tiny_skia};
 
 /// Desired character parameters written by the daemon.
@@ -16,6 +16,7 @@ use pal_overlay::{OverlayCommand, Rect, Scene, tiny_skia};
 pub struct SceneParams {
     pub state: CharState,
     pub palette: Palette,
+    pub form: Form,
     pub velocity: (f32, f32),
     pub look_at: Option<(f32, f32)>,
     /// Microphone level 0..1 while listening.
@@ -29,6 +30,7 @@ impl SceneParams {
         Self {
             state: CharState::Idle,
             palette,
+            form: Form::Classic,
             velocity: (0.0, 0.0),
             look_at: None,
             mic_level: 0.0,
@@ -122,6 +124,9 @@ pub fn apply(c: &mut Character, p: &SceneParams) {
     if c.palette() != p.palette {
         c.set_palette(p.palette);
     }
+    if c.form() != p.form {
+        c.set_form(p.form);
+    }
     let mut inputs: Inputs = c.inputs();
     inputs.velocity = p.velocity;
     inputs.look_at = p.look_at;
@@ -159,6 +164,7 @@ mod tests {
         ctl.set(SceneParams {
             state: CharState::Thinking,
             palette: Palette::Menta,
+            form: Form::Lumen,
             velocity: (10.0, 0.0),
             look_at: Some((1.0, 2.0)),
             mic_level: 0.5,
@@ -169,6 +175,7 @@ mod tests {
         let c = scene.character();
         assert_eq!(c.state(), CharState::Thinking);
         assert_eq!(c.palette(), Palette::Menta);
+        assert_eq!(c.form(), Form::Lumen);
         assert_eq!(c.inputs().look_at, Some((1.0, 2.0)));
         assert_eq!(c.inputs().velocity, (10.0, 0.0));
         assert_eq!(c.inputs().mic_level, 0.5);

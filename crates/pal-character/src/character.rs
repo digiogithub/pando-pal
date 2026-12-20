@@ -4,6 +4,7 @@ use std::f32::consts::{PI, TAU};
 
 use tiny_skia::{Point, Rect, Transform};
 
+use crate::form::{BodyStyle, Face, Form, Layer, Levels};
 use crate::geom::{Cmd, Ellipse, Shape, catmull_rom_closed, ellipse_samples};
 use crate::palette::{Colors, Palette, Rgb};
 use crate::rng::Rng;
@@ -38,6 +39,9 @@ const HIT_BANDS: usize = 10;
 #[derive(Debug, Clone)]
 pub struct Character {
     palette: Palette,
+    form: Form,
+    /// Rotation phase of the forms that spin (radians).
+    spin: f32,
     state: CharState,
     inputs: Inputs,
     mouth_enabled: bool,
@@ -175,6 +179,8 @@ pub(crate) struct Eye {
     pub lash: Option<([Point; 3], f32)>,
     /// False when the eye is fully shut (only the lash is drawn).
     pub visible: bool,
+    /// Openness 0..1 (blinks included), for eyes drawn without lids.
+    pub open: f32,
 }
 
 /// Everything needed to draw one frame. Shapes are in `pal`-local coordinates (origin =
@@ -186,8 +192,14 @@ pub(crate) struct Frame {
     /// Shadow ellipse in canvas coordinates, plus its alpha.
     pub shadow: (Ellipse, f32),
     pub aura: Vec<Shape>,
-    /// Closed body outline: start point + 8 cubic segments.
+    /// Closed body outline (also the hit region).
     pub body: Vec<Cmd>,
+    pub style: BodyStyle,
+    pub face: Face,
+    /// Form layers drawn before the body.
+    pub under: Vec<Layer>,
+    /// Form layers drawn after the body, before the eyes.
+    pub over: Vec<Layer>,
     /// Vertical extent of the body (top y, bottom y) for the shade gradient.
     pub body_y: (f32, f32),
     pub shade_alpha: f32,
@@ -211,6 +223,8 @@ impl Character {
         let hop_timer = rng.range(8.0, 20.0);
         Self {
             palette,
+            form: Form::Classic,
+            spin: 0.0,
             state: CharState::Idle,
             inputs: Inputs::default(),
             mouth_enabled: false,
@@ -248,6 +262,16 @@ impl Character {
     /// Whether the mouth is drawn.
     pub fn mouth(&self) -> bool {
         self.mouth_enabled
+    }
+
+    /// Current form.
+    pub fn form(&self) -> Form {
+        self.form
+    }
+
+    /// Changes the form (instant).
+    pub fn set_form(&mut self, form: Form) {
+        self.form = form;
     }
 
     /// Changes the palette (instant).
@@ -312,6 +336,14 @@ impl Character {
             0.25
         };
         self.breath_phase = (self.breath_phase + TAU * breath_hz * dt) % TAU;
+        let spin_rate = match self.state {
+            CharState::Thinking => 3.2,
+            CharState::Listening => 1.3,
+            CharState::Sleeping => 0.08,
+            CharState::Offline => 0.0,
+            _ => 0.6,
+        };
+        self.spin = (self.spin + spin_rate * dt) % TAU;
 
         for s in self.sp.all_mut() {
             s.step(dt);
@@ -504,7 +536,7 @@ impl Character {
         }
         // Keep the feet planted: no noise at the bottom.
         let s = theta.sin().max(0.0);
-        n * (1.0 - s.powi(4))
+        n * (1.0 - s.powi(4)) * self.form.noise_gain()
     }
 
     /// Local transform of the `pal` group: maps body-centre coordinates to the canvas.
@@ -519,11 +551,21 @@ impl Character {
         let stretch = Transform::from_rotate(dir)
             .pre_scale(s, 1.0 / s.sqrt())
             .pre_concat(Transform::from_rotate(-dir));
-        Transform::from_translate(FEET.0, FEET.1 - sp.lift.value.max(-4.0))
+        Transform::from_translate(FEET.0, FEET.1 - sp.lift.value.max(-4.0) - self.hover())
             .pre_concat(Transform::from_rotate(sp.tilt.value.to_degrees()))
             .pre_concat(stretch)
             .pre_scale(sx, sy)
             .pre_translate(0.0, -RY)
+    }
+
+    /// Height the hovering forms float at (0 for the others).
+    fn hover(&self) -> f32 {
+        if self.form.hovers() {
+            let calm = 1.0 - 0.6 * self.sp.sleep_w.value;
+            (7.0 + 4.0 * (self.time * 1.7).sin()) * calm
+        } else {
+            0.0
+        }
     }
 
     fn body_points(&self) -> [Point; POINTS] {
@@ -568,11 +610,26 @@ impl Character {
         colors.highlight = colors.highlight.desaturate(d);
 
         let pts = self.body_points();
-        let body = catmull_rom_closed(&pts);
-        let top = pts.iter().map(|p| p.y).fold(f32::MAX, f32::min);
+        let levels = Levels {
+            time: self.time,
+            spin: self.spin,
+            listen: sp.listen_w.value.clamp(0.0, 1.0),
+            think: sp.think_w.value.clamp(0.0, 1.0),
+            sleep: sp.sleep_w.value.max(sp.offline_w.value).clamp(0.0, 1.0),
+            mic: sp.mic.value.clamp(0.0, 1.0),
+            speech: sp.speech.value.clamp(0.0, 1.0),
+            eye_open: sp.eye_open.value,
+            eye_size: sp.eye_size.value,
+            look: (sp.pupil_x.value, sp.pupil_y.value),
+        };
+        let look = self.look(catmull_rom_closed(&pts), &colors, &levels);
+        let top = crate::geom::flatten(&look.body, 4)
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::MAX, f32::min);
 
         // Shadow: shrinks and fades with lift.
-        let lift = sp.lift.value.max(0.0);
+        let lift = sp.lift.value.max(0.0) + self.hover();
         let width = RX * sp.grow.value * (1.0 + sp.squash.value) * 0.85;
         let k = (1.0 - lift / 140.0).max(0.35);
         let shadow = (
@@ -583,7 +640,7 @@ impl Character {
         let shimmer = sp.think_w.value * 0.25 * (self.time * 3.1).sin();
         let highlight = (
             Ellipse::new(-RX * 0.42, -RY * 0.52, 15.0, 8.5, -35.0),
-            (0.85 + shimmer).clamp(0.0, 1.0),
+            (0.85 + shimmer).clamp(0.0, 1.0) * look.gloss,
         );
 
         let eyes = [self.eye(-1.0, &colors), self.eye(1.0, &colors)];
@@ -594,12 +651,16 @@ impl Character {
             colors,
             shadow,
             aura: self.aura(&colors),
-            body,
+            body: look.body,
+            style: look.style,
+            face: look.face,
+            under: look.under,
+            over: look.over,
             body_y: (top, RY),
             shade_alpha: 0.9,
             highlight,
             eyes,
-            mouth,
+            mouth: mouth.filter(|_| look.face != Face::None),
         }
     }
 
@@ -672,6 +733,7 @@ impl Character {
             cheek,
             lash,
             visible: open > 0.03,
+            open,
         }
     }
 
@@ -735,8 +797,9 @@ impl Character {
             }
         }
 
+        let face = self.form.has_face();
         let tw = sp.think_w.value;
-        if tw > 0.01 {
+        if face && tw > 0.01 {
             for j in 0..3 {
                 let a = t * 1.7 + j as f32 * TAU / 3.0;
                 let depth = a.sin(); // >0 in front
@@ -752,7 +815,7 @@ impl Character {
         }
 
         let zw = sp.sleep_w.value;
-        if zw > 0.01 {
+        if face && zw > 0.01 {
             for j in 0..3 {
                 let p = (t / 3.0 + j as f32 / 3.0).fract();
                 let s = 6.0 + 7.0 * p;

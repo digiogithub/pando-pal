@@ -1,4 +1,4 @@
-use pal_character::{CANVAS, CharState, Character, FEET, Inputs, Palette, pixmap_size};
+use pal_character::{CANVAS, CharState, Character, FEET, Form, Inputs, Palette, pixmap_size};
 use tiny_skia::Pixmap;
 
 fn run(ch: &mut Character, seconds: f32) {
@@ -189,5 +189,41 @@ fn render_perf() {
         }
         let per = start.elapsed().as_secs_f64() * 1e6 / n as f64;
         println!("{st}: {per:.1} us/frame (step + clear + render, {size}x{size})");
+    }
+}
+
+#[test]
+fn every_form_draws_and_stays_inside_the_canvas() {
+    for form in Form::ALL {
+        for st in CharState::ALL {
+            let mut ch = Character::new(Palette::Lila, 3);
+            ch.set_form(form);
+            ch.set_state(st);
+            ch.set_inputs(Inputs {
+                mic_level: 0.8,
+                speech_level: 0.8,
+                velocity: (600.0, -200.0),
+                ..Inputs::default()
+            });
+            for _ in 0..90 {
+                ch.step(1.0 / 60.0);
+            }
+            let region = ch.hit_region();
+            assert!(!region.is_empty(), "{form} {st}");
+            for r in &region {
+                assert!(r.left() >= 0.0 && r.top() >= 0.0, "{form} {st}: {r:?}");
+                assert!(
+                    r.right() <= CANVAS && r.bottom() <= CANVAS,
+                    "{form} {st}: {r:?}"
+                );
+            }
+            let size = pixmap_size(1.0);
+            let Some(mut pm) = tiny_skia::Pixmap::new(size, size) else {
+                panic!("pixmap");
+            };
+            ch.render(&mut pm.as_mut(), 1.0);
+            let drawn = pm.pixels().iter().filter(|p| p.alpha() > 60).count();
+            assert!(drawn > 400, "{form} {st}: {drawn} visible pixels");
+        }
     }
 }

@@ -73,6 +73,47 @@ impl Colour {
     }
 }
 
+/// Character shape (the look of Pal on the desktop).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    /// The soft ball with eyes.
+    #[default]
+    Classic,
+    Cell,
+    Wisp,
+    Bot,
+    Waves,
+    Constellation,
+    Lumen,
+}
+
+impl Shape {
+    /// All shapes in display order.
+    pub const ALL: [Shape; 7] = [
+        Shape::Classic,
+        Shape::Cell,
+        Shape::Wisp,
+        Shape::Bot,
+        Shape::Waves,
+        Shape::Constellation,
+        Shape::Lumen,
+    ];
+
+    /// The config / IPC name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Shape::Classic => "classic",
+            Shape::Cell => "cell",
+            Shape::Wisp => "wisp",
+            Shape::Bot => "bot",
+            Shape::Waves => "waves",
+            Shape::Constellation => "constellation",
+            Shape::Lumen => "lumen",
+        }
+    }
+}
+
 /// Error for an unknown colour name.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown colour {0:?} (expected alamo|coral|menta|cielo|lila|grafito)")]
@@ -445,6 +486,8 @@ pub const DEFAULT_HOTKEY_HELP: &str =
 pub struct Config {
     /// Character colour.
     pub colour: Colour,
+    /// Character shape.
+    pub shape: Shape,
     /// Character size in percent of the full size, from [`MIN_SIZE_PERCENT`] to 100.
     /// Values outside that range are clamped (see [`Config::size_factor`]).
     pub size: u8,
@@ -487,6 +530,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             colour: Colour::default(),
+            shape: Shape::default(),
             size: 100,
             assistant_name: DEFAULT_ASSISTANT_NAME.to_owned(),
             voice: VoiceSettings::default(),
@@ -825,6 +869,17 @@ mod tests {
         assert!((c.size_factor() - 0.2).abs() < f32::EPSILON);
         let c = Config::parse("size = 250\n", Path::new("x"))?;
         assert!((c.size_factor() - 1.0).abs() < f32::EPSILON);
+        Ok(())
+    }
+
+    #[test]
+    fn shape_defaults_to_classic_and_parses() -> Result<(), ConfigError> {
+        assert_eq!(Config::parse("", Path::new("x"))?.shape, Shape::Classic);
+        for s in Shape::ALL {
+            let c = Config::parse(&format!("shape = \"{}\"\n", s.as_str()), Path::new("x"))?;
+            assert_eq!(c.shape, s);
+        }
+        assert!(Config::parse("shape = \"blob\"\n", Path::new("x")).is_err());
         Ok(())
     }
 

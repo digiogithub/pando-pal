@@ -154,7 +154,8 @@ running. Pal only ever stops the server it started, also when Pal quits or crash
 creates `.pando/` and `docs/` in the folders it runs in.
 
 Configuration lives in `~/.config/pando-pal/config.toml` (created with defaults on first
-run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), Pando endpoint
+run): colour (`alamo`, `coral`, `menta`, `cielo`, `lila`, `grafito`), `shape` (`classic`,
+`cell`, `wisp`, `bot`, `waves`, `constellation`, `lumen`), `size` (20 to 100, percent), Pando endpoint
 override (`pando_endpoint`, not used while a folder is active), `[pando_serve]` (`active` =
 path of the folder in use, `command` = `pando` binary when it is not on `PATH`, and one
 `[[pando_serve.folders]]` with `name` and `path` per folder), `model` and `pando_profile` (`voice` by default: Pando skips its
@@ -188,12 +189,12 @@ anterior", "empieza la presentación", "pantalla completa", "sal de la presentac
 
 Settings window: `pal settings` (or the tray's "Settings…") starts `pal-settings`, a
 libcosmic window in its own process (the `pal-settings` binary must sit next to `pal` or be
-on `PATH`). Pages: Appearance (colour with a live preview), Voice (workers found, voice,
+on `PATH`). Pages: Appearance (shape, colour and size with a live preview), Voice (workers found, voice,
 language, assistant name, wake phrase, end-of-speech pause, follow-up), Pando (folder, endpoint, model, connection status), Context (window
 title toggle, excluded apps), Agent (agent mode, click, confirm phrase), Presentation
 (on/off switch, apps that receive keys), Memory (facts, aliases, shortcuts; delete facts; export JSON;
 pause learning), Hotkey (how to bind `pal talk`) and About. Save writes `config.toml` and
-asks the daemon to reload it: colour, how Pal listens, context, pause learning and everything about
+asks the daemon to reload it: shape, colour, size, how Pal listens, context, pause learning and everything about
 Pando apply at once; voice, language and memory on/off apply after restarting `pal daemon` (the window says so).
 
 ## Building packages

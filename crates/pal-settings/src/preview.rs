@@ -2,7 +2,7 @@
 //! `pal-character` (tiny-skia), converted to straight-alpha RGBA for an image handle.
 
 use pal_character::{CANVAS, Character, Palette};
-use pal_config::Colour;
+use pal_config::{Colour, Shape};
 use tiny_skia::Pixmap;
 
 /// Preview scale (the canvas is 192 logical px; 1.0 keeps the window small).
@@ -21,9 +21,10 @@ pub struct Frame {
     pub rgba: Vec<u8>,
 }
 
-/// Renders the idle character in colour `c` (springs settled for one second).
-pub fn render(c: Colour) -> Frame {
+/// Renders the idle character in colour `c` and shape `s` (springs settled for one second).
+pub fn render(c: Colour, s: Shape) -> Frame {
     let mut ch = Character::new(palette_of(c), 7);
+    ch.set_form(s.as_str().parse().unwrap_or_default());
     for _ in 0..30 {
         ch.step(1.0 / 30.0);
     }
@@ -65,7 +66,7 @@ mod tests {
     fn every_colour_renders_an_opaque_body() {
         let mut centres = Vec::new();
         for c in Colour::ALL {
-            let f = render(c);
+            let f = render(c, Shape::Classic);
             assert_eq!(f.rgba.len(), (f.width * f.height * 4) as usize);
             let opaque = f
                 .rgba
@@ -83,6 +84,17 @@ mod tests {
         // Different palettes give different body colours.
         centres.dedup();
         assert_eq!(centres.len(), Colour::ALL.len());
+    }
+
+    #[test]
+    fn every_shape_renders_its_own_frame() {
+        let mut frames: Vec<Vec<u8>> = Shape::ALL
+            .into_iter()
+            .map(|s| render(Colour::Alamo, s).rgba)
+            .collect();
+        assert!(frames.iter().all(|f| f.iter().any(|&b| b > 0)));
+        frames.dedup();
+        assert_eq!(frames.len(), Shape::ALL.len());
     }
 
     #[test]

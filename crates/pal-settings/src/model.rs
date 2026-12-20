@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use pal_config::{Colour, Config, PandoFolder, folder_name};
+use pal_config::{Colour, Config, PandoFolder, Shape, folder_name};
 use serde_json::Value;
 
 /// End-of-speech slider range and step (milliseconds); the daemon clamps to 200..=5000 too.
@@ -20,6 +20,19 @@ pub const LANGUAGES: [(&str, &str); 2] = [("es", "Español"), ("en", "English")]
 
 /// Command a COSMIC custom shortcut should run.
 pub const TALK_COMMAND: &str = "pal talk";
+
+/// Display label of a shape.
+pub fn shape_label(s: Shape) -> &'static str {
+    match s {
+        Shape::Classic => "Classic",
+        Shape::Cell => "Cell",
+        Shape::Wisp => "Will-o'-the-wisp",
+        Shape::Bot => "Bot",
+        Shape::Waves => "Waves",
+        Shape::Constellation => "Constellation",
+        Shape::Lumen => "Lumen",
+    }
+}
 
 /// Display label of a colour.
 pub fn colour_label(c: Colour) -> &'static str {
@@ -38,6 +51,7 @@ pub fn colour_label(c: Colour) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Form {
     pub colour: Colour,
+    pub shape: Shape,
     /// Character size in percent (`MIN_SIZE_PERCENT`..=100).
     pub size: u8,
     pub voice: String,
@@ -107,6 +121,7 @@ impl Form {
     pub fn from_config(c: &Config) -> Self {
         Self {
             colour: c.colour,
+            shape: c.shape,
             size: c.size.clamp(pal_config::MIN_SIZE_PERCENT, 100),
             voice: c.voice.voice.clone(),
             speaker: c.voice.speaker.clone(),
@@ -177,6 +192,7 @@ impl Form {
         c.voice.wake_phrases = phrases;
         c.voice.follow_up_secs = self.follow_up_secs.min(pal_config::MAX_FOLLOW_UP_SECS);
         c.colour = self.colour;
+        c.shape = self.shape;
         c.size = self.size.clamp(pal_config::MIN_SIZE_PERCENT, 100);
         c.voice.voice = voice.to_owned();
         self.speaker.trim().clone_into(&mut c.voice.speaker);
@@ -730,6 +746,7 @@ mod tests {
         let mut f = Form::from_config(&base);
         f.colour = Colour::Lila;
         f.size = 35;
+        f.shape = Shape::Lumen;
         f.voice = " piper-es_MX-ald-medium ".to_owned();
         f.language = "en".to_owned();
         f.set_end_of_speech(812.0);
@@ -743,6 +760,7 @@ mod tests {
         let c = f.apply(&base)?;
         assert_eq!(c.colour, Colour::Lila);
         assert_eq!(c.size, 35);
+        assert_eq!(c.shape, Shape::Lumen);
         assert_eq!(c.voice.voice, "piper-es_MX-ald-medium");
         assert_eq!(c.voice.language, "en");
         assert_eq!(c.voice.end_of_speech_ms, 800);

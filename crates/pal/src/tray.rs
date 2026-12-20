@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ksni::TrayMethods as _;
-use pal_character::{CharState, Character, Palette};
-use pal_config::{Colour, PandoFolder};
+use pal_character::{CharState, Character, Form, Palette};
+use pal_config::{Colour, PandoFolder, Shape};
 use pal_overlay::tiny_skia::Pixmap;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 pub struct TrayModel {
     pub visible: bool,
     pub colour: Colour,
+    pub shape: Shape,
     pub listening: bool,
     /// Short notice shown in the tooltip (Pando approval pending, voice down, muted).
     pub notice: Option<String>,
@@ -67,6 +68,11 @@ pub fn palette_of(c: Colour) -> Palette {
     }
 }
 
+/// The character form of a config shape (names are shared).
+pub fn form_of(s: Shape) -> Form {
+    s.as_str().parse().unwrap_or_default()
+}
+
 /// Display label of a colour.
 pub fn colour_label(c: Colour) -> &'static str {
     match c {
@@ -83,6 +89,7 @@ pub fn colour_label(c: Colour) -> &'static str {
 /// alpha). The frame is cropped to the body so it fills the icon.
 pub fn icon_argb(model: &TrayModel, size: u32) -> Vec<u8> {
     let mut ch = Character::new(palette_of(model.colour), 1);
+    ch.set_form(form_of(model.shape));
     if model.listening {
         ch.set_state(CharState::Listening);
     }
@@ -383,6 +390,7 @@ mod tests {
         let m = TrayModel {
             visible: true,
             colour: Colour::Menta,
+            shape: Shape::Classic,
             listening: false,
             notice: None,
             folders: Vec::new(),
@@ -408,6 +416,23 @@ mod tests {
             px[i..i + 4].to_vec()
         };
         assert_ne!(centre(Colour::Menta), centre(Colour::Coral));
+    }
+
+    #[test]
+    fn every_shape_has_a_form_and_icon() {
+        for s in Shape::ALL {
+            assert_eq!(form_of(s).name(), s.as_str());
+            let m = TrayModel {
+                visible: true,
+                colour: Colour::Alamo,
+                shape: s,
+                listening: false,
+                notice: None,
+                folders: Vec::new(),
+                folder: None,
+            };
+            assert!(icon_argb(&m, 24).chunks(4).any(|p| p[0] > 0), "{s:?}");
+        }
     }
 
     #[test]

@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use pal_character::CharState;
-use pal_config::{Colour, Config, PandoServeSettings};
+use pal_config::{Colour, Config, PandoServeSettings, Shape};
 use pal_overlay::{OverlayCommand, OverlayConfig, OverlayEvent, OverlayHandle};
 use pal_pando::{Ask, PandoStatus, ReplyEvent};
 use pal_tracker::TrackerEvent;
@@ -45,7 +45,7 @@ use crate::pando_serve::{ServeProcess, ServeSpec};
 use crate::reload::ReloadPlan;
 use crate::scene::{CharacterScene, SceneControl, SceneParams};
 use crate::services;
-use crate::tray::{self, TrayEvent, TrayHandle, TrayModel, palette_of};
+use crate::tray::{self, TrayEvent, TrayHandle, TrayModel, form_of, palette_of};
 
 /// Everything the director task receives.
 #[derive(Debug)]
@@ -513,6 +513,7 @@ impl Core {
         TrayModel {
             visible: self.director.visible(),
             colour: self.config.colour,
+            shape: self.config.shape,
             listening: self.director.activity() == Mode::Listening,
             notice: self.notice.clone(),
             folders: self.config.pando_serve.folders.clone(),
@@ -878,6 +879,10 @@ impl Core {
         if plan.colour.is_some() {
             self.apply_palette(new.colour);
         }
+        self.config.shape = new.shape;
+        if plan.shape.is_some() {
+            self.apply_shape(new.shape);
+        }
         self.config.size = new.size;
         if plan.size.is_some()
             && let Some(o) = &self.overlay
@@ -975,6 +980,17 @@ impl Core {
         }
     }
 
+    /// Pushes the form of `s` to the overlay.
+    fn apply_shape(&self, s: Shape) {
+        if let Some(o) = &self.overlay
+            && let Some(mut p) = o.scene.get()
+        {
+            p.form = form_of(s);
+            o.scene.set(p);
+            o.handle.send(SceneControl::poke());
+        }
+    }
+
     fn on_overlay(&mut self, ev: OverlayEvent) {
         match ev {
             OverlayEvent::Outputs(list) => {
@@ -1029,6 +1045,7 @@ impl Core {
                     o.scene.set(SceneParams {
                         state,
                         palette: palette_of(self.config.colour),
+                        form: form_of(self.config.shape),
                         velocity,
                         look_at,
                         mic_level: self.levels.0,
@@ -1179,6 +1196,10 @@ async fn serve(socket: &Path, config: Config, config_path: PathBuf) -> Result<()
     // Overlay: optional (headless when it fails).
     let palette = palette_of(config.colour);
     let (scene, control) = CharacterScene::new(palette, u64::from(std::process::id()));
+    if let Some(mut p) = control.get() {
+        p.form = form_of(config.shape);
+        control.set(p);
+    }
     let overlay_cfg = OverlayConfig {
         size: config.size_factor(),
         ..OverlayConfig::default()

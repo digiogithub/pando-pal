@@ -1,4 +1,5 @@
-//! Pando Pal character: a small parametric "soft ball with eyes".
+//! Pando Pal character: a small parametric "soft ball with eyes", or one of the other
+//! [`Form`]s (cell, wisp, bot, waves, constellation, lumen).
 //!
 //! Pure crate (no Wayland): states and critically damped springs ([`Character::step`]),
 //! anti-aliased tiny-skia rendering ([`Character::render`]), an input-region approximation
@@ -8,6 +9,7 @@
 //! character's feet (bottom-centre anchor) sit at [`FEET`].
 
 mod character;
+mod form;
 mod geom;
 mod palette;
 mod render;
@@ -17,6 +19,7 @@ mod state;
 mod svg;
 
 pub use character::Character;
+pub use form::{Form, UnknownForm};
 pub use palette::{BOSQUE, Colors, MARFIL, Palette, Rgb, UnknownPalette};
 pub use spring::Spring;
 pub use state::{CharState, Inputs, UnknownState};

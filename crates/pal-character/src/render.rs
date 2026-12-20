@@ -6,6 +6,7 @@ use tiny_skia::{
 };
 
 use crate::character::{Character, Frame, RY};
+use crate::form::{BodyStyle, Face, Layer};
 use crate::geom::{Cmd, Ellipse, Shape, polygon, to_path};
 use crate::palette::Rgb;
 
@@ -47,19 +48,39 @@ fn draw_frame(pm: &mut PixmapMut<'_>, f: &Frame, scale: f32) {
     for s in &f.aura {
         draw_shape(pm, s, pal);
     }
+    draw_layers(pm, &f.under, pal);
 
-    // Body, lower shade and a soft rim.
+    // Body: classic soft look (base, lower shade, rim), flat, or not drawn.
     let shade = shade_shader(f);
     if let Some(body) = to_path(&f.body) {
-        pm.fill_path(&body, &solid(c.base, 1.0), FillRule::Winding, pal, None);
-        if let Some(sh) = shade.clone() {
-            pm.fill_path(&body, &paint(sh), FillRule::Winding, pal, None);
+        match f.style {
+            BodyStyle::Soft => {
+                pm.fill_path(&body, &solid(c.base, 1.0), FillRule::Winding, pal, None);
+                if let Some(sh) = shade.clone() {
+                    pm.fill_path(&body, &paint(sh), FillRule::Winding, pal, None);
+                }
+                let stroke = Stroke {
+                    width: 1.4,
+                    ..Stroke::default()
+                };
+                pm.stroke_path(&body, &solid(c.shade, 0.45), &stroke, pal, None);
+            }
+            BodyStyle::Flat {
+                fill,
+                alpha,
+                stroke,
+            } => {
+                pm.fill_path(&body, &solid(fill, alpha), FillRule::Winding, pal, None);
+                if let Some((color, a, width)) = stroke {
+                    let stroke = Stroke {
+                        width,
+                        ..Stroke::default()
+                    };
+                    pm.stroke_path(&body, &solid(color, a), &stroke, pal, None);
+                }
+            }
+            BodyStyle::Hidden => {}
         }
-        let stroke = Stroke {
-            width: 1.4,
-            ..Stroke::default()
-        };
-        pm.stroke_path(&body, &solid(c.shade, 0.45), &stroke, pal, None);
     }
 
     // Gloss.
@@ -75,8 +96,13 @@ fn draw_frame(pm: &mut PixmapMut<'_>, f: &Frame, scale: f32) {
         ],
     );
 
+    draw_layers(pm, &f.over, pal);
+
     // Eyes.
-    for eye in &f.eyes {
+    if f.face == Face::Simple {
+        draw_simple_eyes(pm, f, pal);
+    }
+    for eye in f.eyes.iter().filter(|_| f.face == Face::Lids) {
         if eye.visible {
             draw_shape(pm, &Shape::fill(eye.sclera.cmds(), c.sclera, 1.0), pal);
             let (pc, pr) = eye.pupil;
@@ -111,6 +137,62 @@ fn draw_frame(pm: &mut PixmapMut<'_>, f: &Frame, scale: f32) {
 
     if let Some(m) = &f.mouth {
         draw_shape(pm, m, pal);
+    }
+}
+
+/// Eyes without lids: the sclera shrinks vertically to blink, a lash when shut.
+fn draw_simple_eyes(pm: &mut PixmapMut<'_>, f: &Frame, ts: Transform) {
+    let c = &f.colors;
+    for eye in &f.eyes {
+        let s = eye.sclera;
+        let open = eye.open.clamp(0.0, 1.0);
+        if open > 0.2 {
+            let ry = s.ry * open;
+            draw_shape(
+                pm,
+                &Shape::fill(
+                    Ellipse::new(s.cx, s.cy, s.rx, ry, 0.0).cmds(),
+                    c.sclera,
+                    1.0,
+                ),
+                ts,
+            );
+            let (pc, pr) = eye.pupil;
+            let pr = pr.min(ry * 0.8);
+            let py = pc.y.clamp(s.cy - ry + pr, s.cy + ry - pr);
+            draw_shape(
+                pm,
+                &Shape::fill(Ellipse::circle(pc.x, py, pr).cmds(), c.ink, 1.0),
+                ts,
+            );
+            let (gc, gr) = eye.glint;
+            if open > 0.6 {
+                draw_shape(
+                    pm,
+                    &Shape::fill(Ellipse::circle(gc.x, gc.y, gr).cmds(), c.sclera, 0.95),
+                    ts,
+                );
+            }
+        } else {
+            let y = s.cy + s.ry * 0.15;
+            let cmds = vec![
+                Cmd::Move(Point::from_xy(s.cx - s.rx * 0.95, y)),
+                Cmd::Quad(
+                    Point::from_xy(s.cx, y + s.ry * 0.75),
+                    Point::from_xy(s.cx + s.rx * 0.95, y),
+                ),
+            ];
+            draw_shape(pm, &Shape::stroke(cmds, c.ink, 1.0, 2.4), ts);
+        }
+    }
+}
+
+fn draw_layers(pm: &mut PixmapMut<'_>, layers: &[Layer], ts: Transform) {
+    for l in layers {
+        match l {
+            Layer::Shape(s) => draw_shape(pm, s, ts),
+            Layer::Radial(e, stops) => fill_radial(pm, e, ts, stops),
+        }
     }
 }
 

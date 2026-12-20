@@ -1,13 +1,13 @@
 //! `reload_config`: what changed between the running config and the file on disk, and which
 //! of those changes the daemon can apply live.
 //!
-//! Live: colour, size, `[context]` (read at every Pando request), `memory.log_utterances` (pause
+//! Live: colour, shape, size, `[context]` (read at every Pando request), `memory.log_utterances` (pause
 //! learning), the Pando `model` (from the next turn on), the rest of the Pando connection
 //! (`[pando_serve]` folder, endpoint, profile: the connection is rebuilt), the assistant name,
 //! how Pal listens (pause, wake phrase, follow-up) and `hotkey_help`. Everything else (voice, memory on/off, `[decision]`, any section added later) is reported as "restart needed" and only takes effect after
 //! `pal daemon` restarts.
 
-use pal_config::{Colour, Config};
+use pal_config::{Colour, Config, Shape};
 
 fn clamped_size(c: &Config) -> u8 {
     c.size.clamp(pal_config::MIN_SIZE_PERCENT, 100)
@@ -18,6 +18,8 @@ fn clamped_size(c: &Config) -> u8 {
 pub struct ReloadPlan {
     /// New colour to apply live.
     pub colour: Option<Colour>,
+    /// New character shape to apply live.
+    pub shape: Option<Shape>,
     /// New character size (percent) to apply live.
     pub size: Option<u8>,
     /// New value of `memory.log_utterances` (pause learning) to apply live.
@@ -45,6 +47,7 @@ impl ReloadPlan {
     pub fn new(old: &Config, new: &Config) -> Self {
         let mut plan = Self {
             colour: (old.colour != new.colour).then_some(new.colour),
+            shape: (old.shape != new.shape).then_some(new.shape),
             size: (clamped_size(old) != clamped_size(new)).then_some(new.size),
             logging: (old.memory.log_utterances != new.memory.log_utterances)
                 .then_some(new.memory.log_utterances),
@@ -81,6 +84,7 @@ impl ReloadPlan {
         let mut probe = new.clone();
         probe.colour = old.colour;
         probe.size = old.size;
+        probe.shape = old.shape;
         probe.assistant_name.clone_from(&old.assistant_name);
         probe.voice = old.voice.clone();
         probe.pando_endpoint.clone_from(&old.pando_endpoint);
@@ -105,6 +109,9 @@ impl ReloadPlan {
         let mut applied = Vec::new();
         if self.colour.is_some() {
             applied.push("colour");
+        }
+        if self.shape.is_some() {
+            applied.push("shape");
         }
         if self.size.is_some() {
             applied.push("size");
@@ -187,6 +194,17 @@ mod tests {
             p.summary(),
             "applied: colour, context, model, learning paused"
         );
+    }
+
+    #[test]
+    fn shape_is_live() {
+        let old = Config::default();
+        let mut new = old.clone();
+        new.shape = Shape::Lumen;
+        let p = ReloadPlan::new(&old, &new);
+        assert_eq!(p.shape, Some(Shape::Lumen));
+        assert!(p.restart.is_empty());
+        assert_eq!(p.summary(), "applied: shape");
     }
 
     #[test]

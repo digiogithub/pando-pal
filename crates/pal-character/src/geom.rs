@@ -182,7 +182,7 @@ pub(crate) fn to_svg_d(cmds: &[Cmd]) -> String {
 }
 
 /// A filled or stroked shape with a flat colour.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Shape {
     pub cmds: Vec<Cmd>,
     pub color: Rgb,

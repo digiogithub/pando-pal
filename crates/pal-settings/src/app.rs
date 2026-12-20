@@ -11,7 +11,7 @@ use cosmic::app::{Core, Task};
 use cosmic::iced::{Alignment, Length, Subscription};
 use cosmic::widget::{self, nav_bar, settings};
 use cosmic::{ApplicationExt as _, Element, executor};
-use pal_config::{Colour, Config};
+use pal_config::{Colour, Config, Shape};
 use pal_ipc::{Command, ModelChoice, Response, SPEAKER_PHRASES, SpeakerReport, State, client};
 
 use crate::model::{
@@ -94,6 +94,7 @@ pub struct Flags {
 #[derive(Debug, Clone)]
 pub enum Message {
     Colour(Colour),
+    Shape(Shape),
     Size(f64),
     Voice(usize),
     Speaker(usize),
@@ -233,8 +234,8 @@ fn speaker_op(op: &'static str) -> Task<Message> {
     )
 }
 
-fn preview_handle(c: Colour) -> widget::image::Handle {
-    let f = preview::render(c);
+fn preview_handle(c: Colour, s: Shape) -> widget::image::Handle {
+    let f = preview::render(c, s);
     widget::image::Handle::from_rgba(f.width, f.height, f.rgba)
 }
 
@@ -307,7 +308,7 @@ impl App {
         let restart = model::restart_needed(&self.saved, &new);
         self.saved = new;
         self.form = Form::from_config(&self.saved);
-        self.preview = preview_handle(self.form.colour);
+        self.preview = preview_handle(self.form.colour, self.form.shape);
         self.refresh_voices();
         let restart_note = if restart.is_empty() {
             String::new()
@@ -344,6 +345,14 @@ impl App {
                 Message::Colour,
             ));
         }
+        let mut shapes = settings::section().title("Shape");
+        for s in Shape::ALL {
+            shapes = shapes.add(settings::item::builder(model::shape_label(s)).radio(
+                s,
+                Some(self.form.shape),
+                Message::Shape,
+            ));
+        }
         let side = preview::logical_size() * f32::from(self.form.size) / 100.0;
         let preview = widget::container(
             widget::image(self.preview.clone())
@@ -366,9 +375,10 @@ impl App {
         ));
         widget::column::with_children(vec![
             preview.into(),
+            shapes.into(),
             colours.into(),
             size.into(),
-            widget::text::caption("Colour and size apply live when you save.").into(),
+            widget::text::caption("Shape, colour and size apply live when you save.").into(),
         ])
         .spacing(12)
         .into()
@@ -1180,7 +1190,7 @@ impl cosmic::Application for App {
             core,
             nav,
             config_path: flags.config_path,
-            preview: preview_handle(form.colour),
+            preview: preview_handle(form.colour, form.shape),
             saved: flags.config,
             form,
             models_dir: PathBuf::new(),
@@ -1247,9 +1257,13 @@ impl cosmic::Application for App {
         match message {
             Message::Colour(c) => {
                 self.form.colour = c;
-                self.preview = preview_handle(c);
+                self.preview = preview_handle(c, self.form.shape);
             }
             Message::Size(percent) => self.form.set_size(percent),
+            Message::Shape(s) => {
+                self.form.shape = s;
+                self.preview = preview_handle(self.form.colour, s);
+            }
             Message::Voice(i) => {
                 if let Some(v) = self.voices.get(i) {
                     self.form.voice.clone_from(v);
@@ -1371,7 +1385,7 @@ impl cosmic::Application for App {
             Message::Save => return self.save(),
             Message::Revert => {
                 self.form = Form::from_config(&self.saved);
-                self.preview = preview_handle(self.form.colour);
+                self.preview = preview_handle(self.form.colour, self.form.shape);
                 self.notice = None;
             }
             Message::Saved(r) => {
