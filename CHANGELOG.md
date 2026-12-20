@@ -5,6 +5,8 @@ versions follow semantic versioning.
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-20
+
 - **Character shape**: Settings → Appearance → Shape, or `shape = "lumen"` in
   `config.toml`: classic, cell, wisp (will-o'-the-wisp), bot, waves, constellation and
   lumen. Waves, constellation and lumen have no face: the state shows in their motion. The
